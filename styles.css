@@ -1128,13 +1128,39 @@ button:focus-visible {
 /* deployment                                                          */
 /* ------------------------------------------------------------------ */
 
-.deploy-overlay {
+.deploy-overlay,
+.remove-overlay {
   z-index: 55;
   background: rgba(11, 11, 11, 0.58);
 }
 
 .deploy-card {
   width: min(580px, 100%);
+}
+
+.remove-card {
+  width: min(430px, 100%);
+}
+
+.remove-card .overlay-cn b {
+  color: var(--ink);
+  font-family: var(--mono);
+  font-weight: 400;
+}
+
+.remove-card .deploy-cost-row {
+  margin-top: 18px;
+}
+
+.danger-btn {
+  flex: 1;
+  background: var(--red);
+  border-color: var(--red);
+}
+
+.danger-btn:hover {
+  background: var(--ink);
+  border-color: var(--ink);
 }
 
 .deploy-layout {
@@ -1328,7 +1354,15 @@ button:focus-visible {
 .app.is-deploying .announce,
 .app.is-deploying .toast,
 .app.is-deploying .rift-prompt,
-.app.is-deploying .touch-controls {
+.app.is-deploying .touch-controls,
+.app.is-removing .topbar,
+.app.is-removing .bottombar,
+.app.is-removing .tools,
+.app.is-removing .threat-badge,
+.app.is-removing .announce,
+.app.is-removing .toast,
+.app.is-removing .rift-prompt,
+.app.is-removing .touch-controls {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -1782,6 +1816,23 @@ button:focus-visible {
 
   .result-grid b {
     margin-top: 4px;
+  }
+}
+
+@media (max-width: 340px) {
+  .touch-move,
+  .touch-actions {
+    gap: 6px;
+  }
+
+  .touch-btn {
+    width: 47px;
+    height: 48px;
+  }
+
+  .action-btn {
+    width: 54px;
+    height: 48px;
   }
 }
 
