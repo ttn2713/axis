@@ -13,20 +13,32 @@
     FIRST_WAVE: 20,
     WAVE_EVERY: 20,
     CORE_MAX: 10,
-    PLAYER_SPEED: 255,
-    PLAYER_ACCEL: 2100,
-    PLAYER_DECEL: 2650,
-    PLAYER_W: 18,
-    PLAYER_H: 46,
+    PLAYER_SPEED: 245,
+    PLAYER_ACCEL: 2050,
+    PLAYER_DECEL: 2550,
+    PLAYER_W: 14,
+    PLAYER_H: 38,
+    JUMP_SPEED: 360,
+    GRAVITY: 1050,
     ATTACK_INTERVAL: 1,
-    ATTACK_RANGE: 520,
-    BOLT_SPEED: 1040,
-    SLIME_RADIUS: 11.5,
+    ATTACK_RANGE: 470,
+    BOLT_SPEED: 1000,
+    SLIME_RADIUS: 10.5,
     SLIME_HP: 3,
-    SLIME_SPEED: 30,
-    RIFT_RADIUS: 82,
-    RIFT_STAND_OFFSET: 66,
+    SLIME_SPEED: 27,
+    RIFT_RADIUS: 78,
+    RIFT_STAND_OFFSET: 56,
+    PORTAL_HEIGHT: 72,
+    RIFT_HEIGHT: 110,
     TRANSITION_TIME: 2.2,
+    PAD_OFFSETS: [-390, -225, 225, 390],
+    PAD_TOP: 34,
+    TOWER_COST: 200,
+    TOWER_RANGE: 390,
+    TOWER_INTERVAL: 1.25,
+    TOWER_DAMAGE: 1,
+    TOWER_W: 20,
+    TOWER_H: 32,
   };
 
   const C = {
@@ -91,11 +103,11 @@
   }
 
   function laneName(lane) {
-    return lane === "blue" ? "BLUE AXIS" : "RED AXIS";
+    return lane === "blue" ? "蓝轴" : "红轴";
   }
 
   function laneMode(lane) {
-    return lane === "blue" ? "ECONOMY" : "COMBAT";
+    return lane === "blue" ? "经济" : "战斗";
   }
 
   /* ================================================================ */
@@ -118,7 +130,7 @@
     score: $("#score"),
     mobileScore: $("#mobileScore"),
     best: $("#best"),
-    shapeText: $("#shapeText"),
+    towerCount: $("#towerCount"),
     chargeFill: $("#chargeFill"),
     weaponState: $("#weaponState"),
     threatBadge: $("#threatBadge"),
@@ -148,8 +160,15 @@
     helpStartBtn: $("#helpStartBtn"),
     touchLeft: $("#touchLeft"),
     touchRight: $("#touchRight"),
-    touchFlip: $("#touchFlip"),
+    touchJump: $("#touchJump"),
     touchRift: $("#touchRift"),
+    deployOverlay: $("#deployOverlay"),
+    deployNode: $("#deployNode"),
+    deployPoints: $("#deployPoints"),
+    deployMessage: $("#deployMessage"),
+    buildTowerBtn: $("#buildTowerBtn"),
+    cancelDeployBtn: $("#cancelDeployBtn"),
+    closeDeployBtn: $("#closeDeployBtn"),
     screenFlash: $("#screenFlash"),
   };
 
@@ -169,6 +188,7 @@
   let groundScreenY = 0;
 
   const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const coarsePointer = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
 
   function resizeStage() {
     const rect = ui.stage.getBoundingClientRect();
@@ -179,12 +199,12 @@
     ui.stage.width = Math.round(W * DPR);
     ui.stage.height = Math.round(H * DPR);
 
-    const baseZoom = Math.max(W / CONFIG.WORLD_W, Math.min(W / 1500, 1.12));
-    zoom = clamp(baseZoom, 0.72, 1.8);
+    const baseZoom = Math.max(W / CONFIG.WORLD_W, Math.min(W / 1580, 0.92));
+    zoom = clamp(baseZoom, 0.7, 2.6);
     viewW = W / zoom;
     viewH = H / zoom;
-    groundY = viewH * 0.72;
-    groundScreenY = H * 0.72;
+    groundY = viewH * 0.78;
+    groundScreenY = H * 0.78;
 
     if (game) {
       game.camera.x = clamp(game.camera.x, 0, Math.max(0, CONFIG.WORLD_W - viewW));
@@ -282,8 +302,15 @@
       tone(70, 54, 0.38, "sine", 0.035);
       tone(140, 112, 0.28, "triangle", 0.012);
     },
-    flip() {
-      tone(420, 560, 0.035, "square", 0.018);
+    jump() {
+      tone(220, 420, 0.08, "triangle", 0.02);
+    },
+    towerShot() {
+      tone(160, 90, 0.035, "square", 0.018);
+    },
+    build() {
+      tone(280, 180, 0.09, "square", 0.025);
+      tone(180, 360, 0.12, "triangle", 0.018, 0.05);
     },
     warp() {
       tone(120, 680, 0.5, "sine", 0.04);
@@ -350,9 +377,9 @@
         x: CONFIG.CENTER - CONFIG.RIFT_STAND_OFFSET,
         vx: 0,
         facing: 1,
-        shape: "vertical",
-        angle: 0,
-        targetAngle: 0,
+        jumpY: 0,
+        vy: 0,
+        grounded: true,
         cooldown: 0,
         aim: 0,
         aimSide: 1,
@@ -365,6 +392,9 @@
         portalOpen: 0,
         lastWaveAt: -999,
       },
+      towers: [],
+      deploying: null,
+      hoverPad: null,
       bolts: [],
       particles: [],
       floaters: [],
@@ -414,17 +444,11 @@
     setText(ui.axisLabel, laneName(game.lane));
     setText(ui.axisMode, laneMode(game.lane));
     setText(ui.riftMain, isBlue ? "返回红轴" : "进入裂缝");
-    setText(ui.riftSub, isBlue ? "俯视切换 → RED / COMBAT" : "俯视切换 → BLUE / ECONOMY");
+    setText(ui.riftSub, isBlue ? "俯视切换 → 红轴 / 战斗区" : "俯视切换 → 蓝轴 / 经济区");
     ui.stage.setAttribute(
       "aria-label",
       `横向卷轴几何塔防画面：当前位于${isBlue ? "蓝色经济轴" : "红色战斗轴"}，中央是一道黑色裂缝。`
     );
-  }
-
-  function updateShapeUI() {
-    if (!game) return;
-    ui.app.dataset.shape = game.player.shape;
-    setText(ui.shapeText, game.player.shape === "vertical" ? "VERTICAL" : "HORIZONTAL");
   }
 
   function showToast(text, duration = 3200) {
@@ -439,9 +463,9 @@
 
   function announceWave() {
     const serial = ++announceSerial;
-    setText(ui.announceKicker, `WAVE ${pad(game.wave)}`);
-    setText(ui.announceTitle, "PORTALS OPEN");
-    setText(ui.announceSub, "2 PORTALS / 4 CONTACTS");
+    setText(ui.announceKicker, `第 ${pad(game.wave)} 波`);
+    setText(ui.announceTitle, "传送门展开");
+    setText(ui.announceSub, "2 扇门 / 4 个目标");
     ui.announce.classList.add("visible");
     window.clearTimeout(announceWave.timer);
     announceWave.timer = window.setTimeout(() => {
@@ -473,11 +497,12 @@
     ui.gameoverOverlay.hidden = true;
     ui.pauseOverlay.hidden = true;
     ui.helpOverlay.hidden = true;
+    ui.deployOverlay.hidden = true;
     ui.announce.classList.remove("visible");
     ui.toast.classList.remove("show");
     ui.riftPrompt.classList.remove("visible");
     ui.threatBadge.classList.remove("visible", "urgent");
-    ui.app.classList.remove("is-transitioning");
+    ui.app.classList.remove("is-transitioning", "is-deploying");
     ui.app.classList.toggle("is-muted", muted);
     ui.audioBtn.setAttribute("aria-pressed", String(muted));
     ui.audioBtn.setAttribute("aria-label", muted ? "开启声音" : "关闭声音");
@@ -488,17 +513,17 @@
     buildIntegrity();
     updateIntegrity();
     updateLaneChrome();
-    updateShapeUI();
     updateHUD(true);
     snapCamera();
 
     setText(ui.score, "000000");
     setText(ui.mobileScore, "000000");
     setText(ui.best, pad(bestScore, 6));
+    setText(ui.towerCount, `0 / ${CONFIG.PAD_OFFSETS.length}`);
 
     window.setTimeout(() => {
       if (!game || game.over) return;
-      showToast("A / D 移动 · SPACE 翻转矩形 · E 进入中央裂缝", 6200);
+      showToast("A / D 移动 · 空格跳跃 · E 进入中央裂缝", 6200);
     }, 550);
   }
 
@@ -508,7 +533,9 @@
     game.player.vx = 0;
     game.player.target = null;
     game.transition = null;
-    ui.app.classList.remove("is-transitioning");
+    game.deploying = null;
+    ui.app.classList.remove("is-transitioning", "is-deploying");
+    ui.deployOverlay.hidden = true;
     keys.left = false;
     keys.right = false;
 
@@ -529,7 +556,7 @@
   }
 
   function pauseGame(auto = false) {
-    if (!game || game.over || game.transition) return;
+    if (!game || game.over || game.transition || game.deploying) return;
     if (!ui.helpOverlay.hidden) return;
     game.paused = true;
     keys.left = false;
@@ -547,7 +574,7 @@
   }
 
   function togglePause() {
-    if (!game || game.over || game.transition) return;
+    if (!game || game.over || game.transition || game.deploying) return;
     if (!ui.helpOverlay.hidden) {
       closeHelp();
       return;
@@ -557,7 +584,7 @@
   }
 
   function openHelp() {
-    if (!game || game.over || game.transition) return;
+    if (!game || game.over || game.transition || game.deploying) return;
     helpWasPaused = game.paused;
     game.paused = true;
     keys.left = false;
@@ -576,16 +603,115 @@
   }
 
   /* ================================================================ */
-  /*  shape                                                            */
+  /*  jump                                                              */
   /* ================================================================ */
 
-  function toggleShape() {
-    if (!game || game.over || game.paused || game.transition) return;
+  function jumpPlayer() {
+    if (!game || game.over || game.paused || game.transition || game.deploying) return;
     const p = game.player;
-    p.shape = p.shape === "vertical" ? "horizontal" : "vertical";
-    p.targetAngle = p.shape === "vertical" ? 0 : Math.PI / 2;
-    updateShapeUI();
-    sfx.flip();
+    if (!p.grounded) return;
+    p.grounded = false;
+    p.vy = CONFIG.JUMP_SPEED;
+    sfx.jump();
+  }
+
+  /* ================================================================ */
+  /*  deployment                                                       */
+  /* ================================================================ */
+
+  function padCenter(index) {
+    return {
+      x: CONFIG.CENTER + CONFIG.PAD_OFFSETS[index],
+      y: groundY - CONFIG.PAD_TOP,
+    };
+  }
+
+  function towerAtPad(index) {
+    return game.towers.find((tower) => tower.padIndex === index) || null;
+  }
+
+  function hitTestPad(clientX, clientY) {
+    if (!game || game.lane !== "blue") return -1;
+    const rect = ui.stage.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    const wx = sx / zoom + game.camera.x;
+    const wy = sy / zoom;
+    for (let i = 0; i < CONFIG.PAD_OFFSETS.length; i += 1) {
+      const pad = padCenter(i);
+      if (Math.abs(wx - pad.x) <= 24 && Math.abs(wy - pad.y) <= 24) return i;
+    }
+    return -1;
+  }
+
+  function updateDeployPanel() {
+    if (!game || !game.deploying) return;
+    const index = game.deploying.padIndex;
+    const canBuild = game.score >= CONFIG.TOWER_COST;
+    setText(ui.deployNode, String(index + 1));
+    setText(ui.deployPoints, String(game.score));
+    ui.buildTowerBtn.disabled = !canBuild;
+    ui.deployMessage.classList.toggle("ok", canBuild);
+    setText(
+      ui.deployMessage,
+      canBuild ? "点数充足，可以建造。" : `点数不足，还差 ${CONFIG.TOWER_COST - game.score} 点。`
+    );
+  }
+
+  function openDeployment(padIndex) {
+    if (!game || game.over || game.paused || game.transition || game.deploying) return;
+    if (game.lane !== "blue") return;
+
+    if (towerAtPad(padIndex)) {
+      showToast(`节点 ${padIndex + 1} 已经部署了箭塔。`, 2200);
+      sfx.deny();
+      return;
+    }
+
+    game.deploying = { padIndex };
+    game.player.vx = 0;
+    keys.left = false;
+    keys.right = false;
+    ui.deployOverlay.hidden = false;
+    ui.app.classList.add("is-deploying");
+    ui.riftPrompt.classList.remove("visible");
+    updateDeployPanel();
+    sfx.ui();
+  }
+
+  function closeDeployment() {
+    if (!game || !game.deploying) return;
+    game.deploying = null;
+    ui.deployOverlay.hidden = true;
+    ui.app.classList.remove("is-deploying");
+    updateHUD(true);
+    sfx.ui();
+  }
+
+  function confirmBuild() {
+    if (!game || !game.deploying) return;
+    const padIndex = game.deploying.padIndex;
+    if (towerAtPad(padIndex)) return;
+    if (game.score < CONFIG.TOWER_COST) {
+      updateDeployPanel();
+      return;
+    }
+
+    const pad = padCenter(padIndex);
+    game.score -= CONFIG.TOWER_COST;
+    game.towers.push({
+      padIndex,
+      x: pad.x,
+      cooldown: 0,
+      aim: -Math.PI / 2,
+      target: null,
+      recoil: 0,
+    });
+
+    closeDeployment();
+    updateHUD(true);
+    showToast(`节点 ${padIndex + 1} 已部署基础箭塔，实体同步至红轴。`, 3200);
+    sfx.build();
   }
 
   /* ================================================================ */
@@ -597,7 +723,7 @@
   }
 
   function startTransition() {
-    if (!game || game.over || game.paused || game.transition) return;
+    if (!game || game.over || game.paused || game.transition || game.deploying) return;
 
     initAudio();
 
@@ -653,9 +779,9 @@
       ui.app.classList.remove("is-transitioning");
       addShake(2);
       if (game.lane === "blue") {
-        showToast("BLUE AXIS / 经济与升级区域。红轴仍在继续运行。", 3800);
+        showToast("已进入蓝轴经济区。在方形节点上右键可部署箭塔。", 3800);
       } else {
-        showToast("RED AXIS / 战斗区域。边缘传送门每 20 秒展开。", 3000);
+        showToast("已进入红轴战斗区。边缘传送门每 20 秒展开。", 3000);
       }
     }
   }
@@ -761,7 +887,7 @@
     addShake(9);
     flashDamage();
     burstBlack(CONFIG.CENTER, groundY - 28, 12, 1.2, C.red);
-    floatText("−1 CORE", CONFIG.CENTER, groundY - 92, C.red, 10);
+    floatText("−1 核心", CONFIG.CENTER, groundY - 92, C.red, 10);
     sfx.leak();
     updateIntegrity();
 
@@ -780,17 +906,15 @@
     const p = game.player;
     const hw = CONFIG.PLAYER_W / 2;
     const hh = CONFIG.PLAYER_H / 2;
-    const yExtent = Math.abs(hw * Math.sin(p.angle)) + Math.abs(hh * Math.cos(p.angle));
-    const centerY = groundY - yExtent;
-    const topY = centerY - yExtent;
-    return { hw, hh, yExtent, centerY, topY };
+    const baseY = groundY - p.jumpY;
+    return { hw, hh, baseY, centerY: baseY - hh, topY: baseY - hh * 2 };
   }
 
   function crossbowMount() {
     const p = game.player;
     const m = bodyMetrics();
     return {
-      x: p.x + p.aimSide * 7,
+      x: p.x + p.aimSide * 5,
       y: m.topY - 2,
     };
   }
@@ -825,9 +949,15 @@
     p.x = clamp(p.x + p.vx * dt, CONFIG.PORTAL_L - 22, CONFIG.PORTAL_R + 22);
     if (Math.abs(p.vx) > 4) p.facing = p.vx > 0 ? 1 : -1;
 
-    const angleDelta = p.targetAngle - p.angle;
-    p.angle += angleDelta * (1 - Math.exp(-20 * dt));
-    if (Math.abs(p.targetAngle - p.angle) < 0.0004) p.angle = p.targetAngle;
+    if (!p.grounded) {
+      p.jumpY += p.vy * dt;
+      p.vy -= CONFIG.GRAVITY * dt;
+      if (p.jumpY <= 0) {
+        p.jumpY = 0;
+        p.vy = 0;
+        p.grounded = true;
+      }
+    }
 
     p.cooldown = Math.max(0, p.cooldown - dt);
     p.recoil = Math.max(0, p.recoil - dt * 10);
@@ -858,6 +988,7 @@
       target,
       life: 1.5,
       dead: false,
+      source: "player",
     });
 
     p.cooldown = CONFIG.ATTACK_INTERVAL;
@@ -865,6 +996,53 @@
     p.aim = angle;
     burstBlack(mount.x + Math.cos(angle) * 8, mount.y + Math.sin(angle) * 8, 2, 0.35, C.red);
     sfx.shot();
+  }
+
+  function selectTowerTarget(tower) {
+    let best = null;
+    let bestThreat = Infinity;
+    for (const enemy of game.red.enemies) {
+      if (enemy.dead || enemy.phase !== "walk") continue;
+      if (Math.abs(enemy.x - tower.x) > CONFIG.TOWER_RANGE) continue;
+      const threat = Math.abs(enemy.x - CONFIG.CENTER);
+      if (threat < bestThreat) {
+        bestThreat = threat;
+        best = enemy;
+      }
+    }
+    return best;
+  }
+
+  function updateTowers(dt) {
+    for (const tower of game.towers) {
+      tower.cooldown = Math.max(0, tower.cooldown - dt);
+      tower.recoil = Math.max(0, tower.recoil - dt * 10);
+      tower.target = selectTowerTarget(tower);
+      const mount = { x: tower.x, y: groundY - CONFIG.TOWER_H - 3 };
+      if (tower.target) {
+        tower.aim = Math.atan2(groundY - tower.target.radius - mount.y, tower.target.x - mount.x);
+        if (tower.cooldown <= 0) {
+          const angle = tower.aim;
+          game.bolts.push({
+            x: mount.x + Math.cos(angle) * 4,
+            y: mount.y + Math.sin(angle) * 4,
+            prevX: mount.x,
+            prevY: mount.y,
+            angle,
+            target: tower.target,
+            life: 1.4,
+            dead: false,
+            source: "tower",
+          });
+          tower.cooldown = CONFIG.TOWER_INTERVAL;
+          tower.recoil = 1;
+          burstBlack(mount.x, mount.y, 2, 0.3, C.blue);
+          sfx.towerShot();
+        }
+      } else {
+        tower.aim = -Math.PI / 2;
+      }
+    }
   }
 
   function updateBolts(dt) {
@@ -924,7 +1102,7 @@
 
     burstBlack(enemy.x, groundY - enemy.radius, 14, 1.15);
     burstBlack(enemy.x, groundY - enemy.radius, 4, 0.55, C.red);
-    floatText("+100", enemy.x, groundY - enemy.radius - 26, C.ink, 9);
+    floatText("+100 点", enemy.x, groundY - enemy.radius - 26, C.ink, 9);
     addShake(2);
     sfx.kill();
   }
@@ -991,7 +1169,7 @@
   /* ================================================================ */
 
   function update(dt) {
-    if (!game || game.paused || game.over) return;
+    if (!game || game.paused || game.over || game.deploying) return;
 
     if (game.transition) {
       updateTransition(dt);
@@ -1006,6 +1184,7 @@
 
     updatePortals();
     updatePlayer(dt);
+    updateTowers(dt);
     updateSpawnQueue();
     updateEnemies(dt);
     if (game.over) return;
@@ -1027,11 +1206,11 @@
 
     const hostiles = game.red.enemies.length;
     if (game.lane === "blue" && hostiles > 0) {
-      setText(ui.waveStatus, "RED UNATTENDED");
+      setText(ui.waveStatus, "红轴无人防守");
     } else if (countdown <= 5) {
-      setText(ui.waveStatus, "PORTAL INCOMING");
+      setText(ui.waveStatus, "下一波接近");
     } else {
-      setText(ui.waveStatus, game.wave === 0 ? "FIRST CONTACT" : "STANDBY");
+      setText(ui.waveStatus, game.wave === 0 ? "首波准备" : "待命");
     }
 
     const cycleStart = game.wave === 0 ? 0 : game.nextWaveAt - CONFIG.WAVE_EVERY;
@@ -1042,6 +1221,7 @@
     setText(ui.score, pad(game.score, 6));
     setText(ui.mobileScore, pad(game.score, 6));
     setText(ui.best, pad(Math.max(bestScore, game.best), 6));
+    setText(ui.towerCount, `${game.towers.length} / ${CONFIG.PAD_OFFSETS.length}`);
 
     const healthChanged = Number(ui.coreNum.textContent) !== game.core || force;
     if (healthChanged) updateIntegrity();
@@ -1050,6 +1230,7 @@
       !game.transition &&
       !game.paused &&
       !game.over &&
+      !game.deploying &&
       Math.abs(game.player.x - CONFIG.CENTER) <= CONFIG.RIFT_RADIUS;
     ui.riftPrompt.classList.toggle("visible", showPrompt);
     ui.touchRift.classList.toggle("near", showPrompt);
@@ -1057,11 +1238,12 @@
     const showThreat =
       game.lane === "blue" &&
       !game.transition &&
+      !game.deploying &&
       !game.over &&
       (hostiles > 0 || game.red.portalOpen > 0.08);
     ui.threatBadge.classList.toggle("visible", showThreat);
     if (showThreat) {
-      const text = hostiles > 0 ? `${hostiles} HOSTILE${hostiles === 1 ? "" : "S"}` : "PORTALS OPEN";
+      const text = hostiles > 0 ? `${hostiles} 个目标` : "传送门展开";
       setText(ui.threatText, text);
       let urgent = false;
       for (const e of game.red.enemies) {
@@ -1075,11 +1257,10 @@
 
     const ready = game.lane === "red" ? 1 - clamp(game.player.cooldown / CONFIG.ATTACK_INTERVAL, 0, 1) : 0;
     ui.chargeFill.style.transform = `scaleX(${ready.toFixed(3)})`;
-    setText(ui.weaponState, game.lane === "blue" ? "STANDBY" : game.player.target ? "TRACKING" : "1.0 HZ");
+    setText(ui.weaponState, game.lane === "blue" ? "待命" : game.player.target ? "锁定中" : "每秒 1 发");
 
     if (force) {
       updateLaneChrome();
-      updateShapeUI();
       updateIntegrity();
     }
   }
@@ -1155,9 +1336,15 @@
       drawEconomyGrid();
     }
     drawRift();
-    drawSlimes();
+    if (game.lane === "red") {
+      drawTowers();
+      drawSlimes();
+    } else {
+      drawSlimes();
+      drawTowers();
+    }
     drawPlayer();
-    drawBolts();
+    if (game.lane === "red") drawBolts();
     drawParticles();
     drawFloaters();
   }
@@ -1168,15 +1355,15 @@
     ctx.strokeStyle = rgba(color, 0.22);
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(CONFIG.CENTER + 0.5, groundY - 380);
-    ctx.lineTo(CONFIG.CENTER + 0.5, groundY - 128);
+    ctx.moveTo(CONFIG.CENTER + 0.5, groundY - 320);
+    ctx.lineTo(CONFIG.CENTER + 0.5, groundY - CONFIG.RIFT_HEIGHT - 8);
     ctx.stroke();
 
     ctx.fillStyle = rgba(color, 0.6);
-    ctx.fillRect(CONFIG.CENTER - 2, groundY - 386, 5, 5);
+    ctx.fillRect(CONFIG.CENTER - 2, groundY - 326, 5, 5);
 
     for (let i = 0; i < 5; i += 1) {
-      const y = groundY - 345 + i * 48;
+      const y = groundY - 290 + i * 40;
       ctx.strokeStyle = rgba(color, 0.18);
       ctx.beginPath();
       ctx.moveTo(CONFIG.CENTER - 4, y + 0.5);
@@ -1224,12 +1411,12 @@
 
   function drawEndPortals() {
     const open = game.red.portalOpen;
-    const width = 2 + open * 31;
-    const height = 84;
+    const width = 2 + open * 28;
+    const height = CONFIG.PORTAL_HEIGHT;
 
     for (const side of ["left", "right"]) {
       const x = side === "left" ? CONFIG.PORTAL_L : CONFIG.PORTAL_R;
-      const label = side === "left" ? "L-01" : "R-01";
+      const label = side === "left" ? "左门" : "右门";
 
       ctx.save();
       ctx.fillStyle = C.ink;
@@ -1237,79 +1424,165 @@
 
       if (open > 0.05) {
         ctx.fillStyle = rgba(C.bg, 0.72 * open);
-        ctx.fillRect(x - 0.5, groundY - height + 9, 1, height - 18);
+        ctx.fillRect(x - 0.5, groundY - height + 8, 1, height - 16);
       }
 
       ctx.fillStyle = rgba(C.ink, 0.62);
-      ctx.font = `7px ${MONO}`;
+      ctx.font = `8px ${SANS}`;
       ctx.textAlign = "center";
-      ctx.fillText(label, x, groundY - height - 12);
+      ctx.fillText(label, x, groundY - height - 9);
 
       ctx.fillStyle = rgba(C.ink, 0.34);
-      ctx.font = `6.5px ${MONO}`;
-      ctx.fillText("2 / 20 SEC", x, groundY + 41);
+      ctx.font = `7.5px ${SANS}`;
+      ctx.fillText("2只 / 20秒", x, groundY + 21);
       ctx.restore();
     }
   }
 
   function drawEconomyGrid() {
-    const pads = [-410, -245, 245, 410];
-    const labels = ["E-01", "E-02", "E-03", "E-04"];
+    const pads = CONFIG.PAD_OFFSETS;
+    const padHalf = 10;
+    const cy = groundY - CONFIG.PAD_TOP;
 
     ctx.save();
     ctx.strokeStyle = C.blue;
     ctx.fillStyle = C.blue;
     ctx.lineWidth = 1;
+
     for (let i = 0; i < pads.length; i += 1) {
       const x = CONFIG.CENTER + pads[i];
-      const top = groundY - 42;
-      ctx.strokeRect(x - 11.5, top + 0.5, 23, 23);
+      const tower = towerAtPad(i);
+      const hovered = game.hoverPad === i && !tower;
 
-      ctx.beginPath();
-      ctx.moveTo(x - 4, top + 12);
-      ctx.lineTo(x + 4, top + 12);
-      ctx.moveTo(x, top + 8);
-      ctx.lineTo(x, top + 16);
-      ctx.stroke();
+      if (!tower) {
+        ctx.strokeStyle = hovered ? C.ink : C.blue;
+        ctx.lineWidth = hovered ? 2 : 1;
+        ctx.strokeRect(x - padHalf + 0.5, cy - padHalf + 0.5, padHalf * 2, padHalf * 2);
 
-      ctx.font = `7px ${MONO}`;
+        ctx.beginPath();
+        ctx.moveTo(x - 4, cy);
+        ctx.lineTo(x + 4, cy);
+        ctx.moveTo(x, cy - 4);
+        ctx.lineTo(x, cy + 4);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = rgba(C.blue, 0.78);
+      ctx.font = `8px ${SANS}`;
       ctx.textAlign = "center";
-      ctx.fillText(labels[i], x, groundY + 41);
+      ctx.fillText(tower ? `节点 ${i + 1} · 虚影` : `节点 ${i + 1}`, x, groundY + 23);
+
+      if (hovered) {
+        ctx.fillStyle = C.ink;
+        ctx.font = `8px ${SANS}`;
+        ctx.fillText("右键部署", x, cy - padHalf - 10);
+      }
     }
 
-    ctx.fillStyle = rgba(C.blue, 0.75);
-    ctx.font = `7px ${MONO}`;
+    ctx.fillStyle = rgba(C.blue, 0.8);
+    ctx.font = `8.5px ${SANS}`;
     ctx.textAlign = "center";
-    ctx.fillText("ECONOMY / UPGRADE GRID  ·  MODULES RESERVED", CONFIG.CENTER, groundY - 154);
+    ctx.fillText("经济 / 升级区", CONFIG.CENTER, groundY - 170);
 
-    ctx.strokeStyle = rgba(C.blue, 0.35);
+    ctx.fillStyle = rgba(C.blue, 0.6);
+    ctx.font = `8px ${SANS}`;
+    ctx.fillText(
+      coarsePointer ? "轻触方形节点部署箭塔 · 消耗 200 点" : "右键方形节点部署箭塔 · 消耗 200 点",
+      CONFIG.CENTER,
+      groundY - 152
+    );
+    ctx.fillText("红轴投影 · 位置同步", CONFIG.CENTER, groundY - 134);
+
+    ctx.strokeStyle = rgba(C.blue, 0.32);
+    ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(CONFIG.CENTER - 280, groundY - 140.5);
-    ctx.lineTo(CONFIG.CENTER + 280, groundY - 140.5);
+    ctx.moveTo(CONFIG.CENTER - 250, groundY - 120.5);
+    ctx.lineTo(CONFIG.CENTER + 250, groundY - 120.5);
     ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawTowers() {
+    for (const tower of game.towers) {
+      drawTower(tower, game.lane === "blue");
+    }
+  }
+
+  function drawTower(tower, ghost) {
+    const x = tower.x;
+    const base = groundY;
+    const bodyW = CONFIG.TOWER_W;
+    const bodyH = CONFIG.TOWER_H;
+    const color = ghost ? C.blue : C.ink;
+
+    ctx.save();
+    if (ghost) {
+      ctx.globalAlpha = 0.9;
+    }
+
+    ctx.strokeStyle = color;
+    ctx.fillStyle = ghost ? rgba(C.blue, 0.18) : C.ink;
+    ctx.lineWidth = ghost ? 1.3 : 1.2;
+
+    // Wide base.
+    ctx.fillRect(x - bodyW / 2, base - 12, bodyW, 12);
+    // Slim upper body.
+    ctx.fillRect(x - 5, base - bodyH, 10, bodyH - 12);
+    // Arrow slit.
+    ctx.fillStyle = ghost ? C.blue : C.red;
+    ctx.fillRect(x - 3, base - bodyH + 6, 6, 2);
+
+    if (ghost) {
+      ctx.strokeStyle = C.blue;
+      ctx.strokeRect(x - bodyW / 2 + 0.5, base - 11.5, bodyW - 1, 11);
+      ctx.strokeRect(x - 4.5, base - bodyH + 0.5, 9, bodyH - 12);
+      ctx.fillStyle = C.blue;
+      ctx.font = `8px ${SANS}`;
+      ctx.textAlign = "center";
+      ctx.fillText("虚影", x, base - bodyH - 7);
+    } else {
+      // Small rotating bolt guide on top.
+      const mountY = base - bodyH - 1;
+      ctx.translate(x, mountY);
+      ctx.rotate(tower.aim);
+      ctx.translate(-tower.recoil * 1.2, 0);
+      ctx.strokeStyle = C.ink;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(-1, 0);
+      ctx.lineTo(11, 0);
+      ctx.stroke();
+      ctx.strokeStyle = C.red;
+      ctx.beginPath();
+      ctx.moveTo(7, 0);
+      ctx.lineTo(13, 0);
+      ctx.stroke();
+    }
+
     ctx.restore();
   }
 
   function drawRift() {
     const x = CONFIG.CENTER;
     const base = groundY + 2;
-    const top = base - 128;
+    const h = CONFIG.RIFT_HEIGHT;
+    const top = base - h;
 
     ctx.save();
     ctx.fillStyle = C.ink;
     ctx.beginPath();
     ctx.moveTo(x - 4, base);
-    ctx.lineTo(x - 9, base - 16);
-    ctx.lineTo(x - 3, base - 33);
-    ctx.lineTo(x - 8, base - 51);
-    ctx.lineTo(x - 2, base - 71);
-    ctx.lineTo(x - 7, base - 89);
+    ctx.lineTo(x - 8, base - h * 0.14);
+    ctx.lineTo(x - 3, base - h * 0.28);
+    ctx.lineTo(x - 7, base - h * 0.44);
+    ctx.lineTo(x - 2, base - h * 0.6);
+    ctx.lineTo(x - 6, base - h * 0.76);
     ctx.lineTo(x - 1, top);
-    ctx.lineTo(x + 4, base - 92);
-    ctx.lineTo(x + 2, base - 72);
-    ctx.lineTo(x + 8, base - 52);
-    ctx.lineTo(x + 3, base - 32);
-    ctx.lineTo(x + 9, base - 15);
+    ctx.lineTo(x + 4, base - h * 0.78);
+    ctx.lineTo(x + 2, base - h * 0.61);
+    ctx.lineTo(x + 7, base - h * 0.44);
+    ctx.lineTo(x + 3, base - h * 0.27);
+    ctx.lineTo(x + 8, base - h * 0.13);
     ctx.lineTo(x + 4, base);
     ctx.closePath();
     ctx.fill();
@@ -1318,26 +1591,26 @@
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(x - 1, base - 4);
-    ctx.lineTo(x - 4, base - 20);
-    ctx.lineTo(x + 1, base - 36);
-    ctx.lineTo(x - 2, base - 55);
-    ctx.lineTo(x + 2, base - 74);
-    ctx.lineTo(x - 1, base - 94);
-    ctx.lineTo(x + 2, base - 116);
+    ctx.lineTo(x - 3, base - h * 0.17);
+    ctx.lineTo(x + 1, base - h * 0.31);
+    ctx.lineTo(x - 2, base - h * 0.47);
+    ctx.lineTo(x + 2, base - h * 0.63);
+    ctx.lineTo(x - 1, base - h * 0.8);
+    ctx.lineTo(x + 2, base - h * 0.95);
     ctx.stroke();
 
     // Small angular branches make the shape read as a crack, not a beam.
     ctx.strokeStyle = C.ink;
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(x - 5, base - 43);
-    ctx.lineTo(x - 19, base - 51);
-    ctx.lineTo(x - 24, base - 49);
-    ctx.moveTo(x + 5, base - 63);
-    ctx.lineTo(x + 17, base - 69);
-    ctx.lineTo(x + 22, base - 78);
-    ctx.moveTo(x - 4, base - 90);
-    ctx.lineTo(x - 13, base - 99);
+    ctx.moveTo(x - 4, base - h * 0.35);
+    ctx.lineTo(x - 16, base - h * 0.43);
+    ctx.lineTo(x - 21, base - h * 0.41);
+    ctx.moveTo(x + 4, base - h * 0.54);
+    ctx.lineTo(x + 15, base - h * 0.6);
+    ctx.lineTo(x + 20, base - h * 0.68);
+    ctx.moveTo(x - 4, base - h * 0.77);
+    ctx.lineTo(x - 11, base - h * 0.85);
     ctx.stroke();
 
     ctx.fillStyle = C.ink;
@@ -1354,9 +1627,9 @@
       ctx.strokeStyle = C.red;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(x + 5, base - 20);
-      ctx.lineTo(x + 13, base - 27);
-      ctx.lineTo(x + 8, base - 36);
+      ctx.moveTo(x + 4, base - h * 0.18);
+      ctx.lineTo(x + 11, base - h * 0.24);
+      ctx.lineTo(x + 7, base - h * 0.32);
       ctx.stroke();
     }
 
@@ -1364,38 +1637,61 @@
   }
 
   function drawSlimes() {
-    if (game.lane !== "red") return;
+    if (game.lane === "red") {
+      for (const enemy of game.red.enemies) {
+        const spawnT = enemy.phase === "spawn" ? clamp(enemy.age / 0.28, 0, 1) : 1;
+        const scale = 0.25 + easeOutCubic(spawnT) * 0.75;
+        const x = enemy.x;
+        const y = groundY - enemy.radius;
 
+        ctx.save();
+        ctx.globalAlpha = 0.35 + spawnT * 0.65;
+        ctx.translate(x, y);
+        ctx.scale(scale, scale);
+
+        ctx.fillStyle = C.ink;
+        ctx.beginPath();
+        ctx.arc(0, 0, enemy.radius, 0, TAU);
+        ctx.fill();
+
+        if (enemy.hitFlash > 0) {
+          const a = enemy.hitFlash / 0.18;
+          ctx.strokeStyle = rgba(C.bg, a * 0.9);
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(0, 0, enemy.radius + 2, 0, TAU);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      if (game.player.target && !game.player.target.dead) {
+        drawTargetBracket(game.player.target);
+      }
+      return;
+    }
+
+    // Blue axis: transparent projections of the monsters on the red axis.
+    ctx.save();
+    ctx.setLineDash([2, 3]);
     for (const enemy of game.red.enemies) {
       const spawnT = enemy.phase === "spawn" ? clamp(enemy.age / 0.28, 0, 1) : 1;
-      const scale = 0.25 + easeOutCubic(spawnT) * 0.75;
       const x = enemy.x;
       const y = groundY - enemy.radius;
-
-      ctx.save();
-      ctx.globalAlpha = 0.35 + spawnT * 0.65;
-      ctx.translate(x, y);
-      ctx.scale(scale, scale);
-
-      ctx.fillStyle = C.ink;
+      ctx.globalAlpha = 0.22 + spawnT * 0.3;
+      ctx.fillStyle = C.blue;
       ctx.beginPath();
-      ctx.arc(0, 0, enemy.radius, 0, TAU);
+      ctx.arc(x, y, enemy.radius, 0, TAU);
       ctx.fill();
-
-      if (enemy.hitFlash > 0) {
-        const a = enemy.hitFlash / 0.18;
-        ctx.strokeStyle = rgba(C.bg, a * 0.9);
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.arc(0, 0, enemy.radius + 2, 0, TAU);
-        ctx.stroke();
-      }
-      ctx.restore();
+      ctx.globalAlpha = 0.78;
+      ctx.strokeStyle = C.blue;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(x, y, enemy.radius, 0, TAU);
+      ctx.stroke();
     }
-
-    if (game.player.target && !game.player.target.dead) {
-      drawTargetBracket(game.player.target);
-    }
+    ctx.setLineDash([]);
+    ctx.restore();
   }
 
   function drawTargetBracket(target) {
@@ -1426,10 +1722,13 @@
     const m = bodyMetrics();
     const res = reducedMotion ? 0 : p.recoil;
 
+    if (p.jumpY > 0.5) {
+      ctx.fillStyle = rgba(C.ink, 0.18);
+      ctx.fillRect(p.x - 9, groundY - 1, 18, 2);
+    }
+
     ctx.save();
     ctx.translate(p.x - p.aimSide * res * 1.2, m.centerY);
-    ctx.rotate(p.angle);
-
     ctx.fillStyle = C.ink;
     ctx.fillRect(-m.hw, -m.hh, m.hw * 2, m.hh * 2);
     ctx.strokeStyle = C.bg;
@@ -1445,32 +1744,32 @@
     ctx.translate(-p.recoil * 1.8, 0);
 
     ctx.strokeStyle = C.ink;
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 1.4;
     ctx.lineCap = "square";
     ctx.beginPath();
     ctx.moveTo(-1, 0);
-    ctx.lineTo(14, 0);
+    ctx.lineTo(11, 0);
     ctx.stroke();
 
-    ctx.lineWidth = 1.3;
+    ctx.lineWidth = 1.1;
     ctx.beginPath();
-    ctx.moveTo(9, -6);
-    ctx.lineTo(13, -2);
-    ctx.lineTo(13, 2);
-    ctx.lineTo(9, 6);
+    ctx.moveTo(7, -5);
+    ctx.lineTo(10, -2);
+    ctx.lineTo(10, 2);
+    ctx.lineTo(7, 5);
     ctx.stroke();
 
     ctx.strokeStyle = C.red;
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(10, 0);
-    ctx.lineTo(20, 0);
+    ctx.moveTo(8, 0);
+    ctx.lineTo(17, 0);
     ctx.stroke();
     ctx.fillStyle = C.red;
     ctx.beginPath();
-    ctx.moveTo(22, 0);
-    ctx.lineTo(18, -2);
-    ctx.lineTo(18, 2);
+    ctx.moveTo(19, 0);
+    ctx.lineTo(15, -2);
+    ctx.lineTo(15, 2);
     ctx.closePath();
     ctx.fill();
     ctx.restore();
@@ -1487,7 +1786,7 @@
       ctx.moveTo(bolt.x - dx * 12, bolt.y - dy * 12);
       ctx.lineTo(bolt.x, bolt.y);
       ctx.stroke();
-      ctx.strokeStyle = C.red;
+      ctx.strokeStyle = bolt.source === "tower" ? C.blue : C.red;
       ctx.beginPath();
       ctx.moveTo(bolt.x, bolt.y);
       ctx.lineTo(bolt.x + dx * 4, bolt.y + dy * 4);
@@ -1515,7 +1814,7 @@
       ctx.save();
       ctx.globalAlpha = alpha;
       ctx.fillStyle = f.color;
-      ctx.font = `${f.size}px ${MONO}`;
+      ctx.font = `${f.size}px ${SANS}`;
       ctx.textAlign = "center";
       ctx.fillText(f.text, f.x, f.y);
       ctx.restore();
@@ -1582,6 +1881,8 @@
   }
 
   function drawPlanFeatures(horizontal, arm, redAxis) {
+    const half = CONFIG.PORTAL_R - CONFIG.CENTER;
+
     if (redAxis) {
       for (const t of [-0.84, 0.84]) {
         const p = axisPoint(horizontal, t * arm);
@@ -1589,29 +1890,46 @@
         ctx.lineWidth = 2;
         ctx.beginPath();
         if (horizontal) {
-          ctx.moveTo(p.x, p.y - 16);
-          ctx.lineTo(p.x, p.y + 16);
+          ctx.moveTo(p.x, p.y - 14);
+          ctx.lineTo(p.x, p.y + 14);
         } else {
-          ctx.moveTo(p.x - 16, p.y);
-          ctx.lineTo(p.x + 16, p.y);
+          ctx.moveTo(p.x - 14, p.y);
+          ctx.lineTo(p.x + 14, p.y);
         }
         ctx.stroke();
       }
 
+      // Built towers live on the red axis.
+      for (const tower of game.towers) {
+        const t = clamp((tower.x - CONFIG.CENTER) / half, -1, 1);
+        const p = axisPoint(horizontal, t * arm * 0.84, horizontal ? 7 : -7);
+        ctx.fillStyle = C.ink;
+        ctx.fillRect(p.x - 3, p.y - 3, 6, 6);
+      }
+
       for (const enemy of game.red.enemies) {
-        const t = clamp((enemy.x - CONFIG.CENTER) / (CONFIG.PORTAL_R - CONFIG.CENTER), -1, 1);
+        const t = clamp((enemy.x - CONFIG.CENTER) / half, -1, 1);
         const p = axisPoint(horizontal, t * arm * 0.84, horizontal ? -7 : 7);
         ctx.fillStyle = C.ink;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, 3.6, 0, TAU);
+        ctx.arc(p.x, p.y, 3.2, 0, TAU);
         ctx.fill();
       }
     } else {
-      for (const t of [-0.66, -0.32, 0.32, 0.66]) {
+      for (const offset of CONFIG.PAD_OFFSETS) {
+        const t = clamp(offset / half, -1, 1);
         const p = axisPoint(horizontal, t * arm, horizontal ? -9 : 9);
         ctx.strokeStyle = C.blue;
         ctx.lineWidth = 1.2;
         ctx.strokeRect(p.x - 6, p.y - 6, 12, 12);
+      }
+
+      // Towers show as blue ghost markers on the economy axis.
+      for (const tower of game.towers) {
+        const t = clamp((tower.x - CONFIG.CENTER) / half, -1, 1);
+        const p = axisPoint(horizontal, t * arm, horizontal ? 9 : -9);
+        ctx.fillStyle = rgba(C.blue, 0.55);
+        ctx.fillRect(p.x - 2.5, p.y - 2.5, 5, 5);
       }
     }
   }
@@ -1690,38 +2008,38 @@
     const legendY = compact ? 65 : 104;
 
     ctx.fillStyle = C.ink;
-    ctx.font = `8.5px ${MONO}`;
+    ctx.font = `9px ${SANS}`;
     ctx.textAlign = "center";
-    ctx.fillText("TOP VIEW / 俯视", cx, topLabelY);
+    ctx.fillText("俯视视角", cx, topLabelY);
 
     ctx.fillStyle = toColor;
-    ctx.font = `700 ${compact ? 12 : 14}px ${SANS}`;
-    ctx.fillText(s.to === "blue" ? "ECONOMY AXIS" : "COMBAT AXIS", cx, axisLabelY);
+    ctx.font = `700 ${compact ? 13 : 15}px ${SANS}`;
+    ctx.fillText(s.to === "blue" ? "经济轴" : "战斗轴", cx, axisLabelY);
 
-    drawPlanLegend(30, legendY, C.red, "RED / COMBAT", s.to === "red");
-    drawPlanLegend(W - 30, legendY, C.blue, "BLUE / ECONOMY", s.to === "blue", "right");
+    drawPlanLegend(30, legendY, C.red, "红轴 / 战斗", s.to === "red");
+    drawPlanLegend(W - 30, legendY, C.blue, "蓝轴 / 经济", s.to === "blue", "right");
 
     const targetAlpha = clamp((q - 0.34) / 0.18, 0, 1);
     if (targetAlpha > 0) {
       ctx.globalAlpha = cover * targetAlpha;
       ctx.fillStyle = toColor;
-      ctx.font = `7px ${MONO}`;
+      ctx.font = `8px ${SANS}`;
       ctx.textAlign = "center";
       ctx.fillText(
-        s.to === "blue" ? "→ ENTERING ECONOMY / RESERVED AREA" : "→ ENTERING COMBAT AXIS",
+        s.to === "blue" ? "→ 进入蓝轴经济区" : "→ 进入红轴战斗区",
         cx,
         H - (compact ? 44 : 56)
       );
       ctx.globalAlpha = cover;
     }
 
-    const steps = ["PLAN", "ROTATE", "ENTER"];
+    const steps = ["俯视", "转向", "进入"];
     const activeStep = q < 0.48 ? 0 : q < 0.8 ? 1 : 2;
     const stepW = compact ? 52 : 62;
     const total = stepW * 3 + 16;
     const startX = cx - total / 2;
     const baseY = H - (compact ? 24 : 32);
-    ctx.font = `7px ${MONO}`;
+    ctx.font = `8px ${SANS}`;
     for (let i = 0; i < 3; i += 1) {
       const x = startX + i * (stepW + 8);
       ctx.fillStyle = i === activeStep ? toColor : rgba(C.ink, 0.22);
@@ -1751,7 +2069,7 @@
     else ctx.fillRect(x, y, square, square);
 
     ctx.fillStyle = active ? C.ink : C.muted;
-    ctx.font = `7px ${MONO}`;
+    ctx.font = `8px ${SANS}`;
     const tx = align === "right" ? x - 12 : x + 12;
     ctx.fillText(label, tx, y + 6.5);
     if (active) {
@@ -1798,6 +2116,12 @@
 
     initAudio();
 
+    if (!ui.deployOverlay.hidden) {
+      if (key === "Escape") closeDeployment();
+      else if (lower === "enter") confirmBuild();
+      return;
+    }
+
     if (!ui.helpOverlay.hidden) {
       if (lower === "e" || lower === "h" || key === "Escape") closeHelp();
       return;
@@ -1813,14 +2137,14 @@
       return;
     }
 
-    if (!game || game.over || game.transition) return;
+    if (!game || game.over || game.transition || game.deploying) return;
 
     if (lower === "a" || key === "ArrowLeft") {
       keys.left = true;
     } else if (lower === "d" || key === "ArrowRight") {
       keys.right = true;
     } else if (lower === " " || lower === "spacebar") {
-      if (!event.repeat) toggleShape();
+      if (!event.repeat) jumpPlayer();
     } else if (lower === "e") {
       if (!event.repeat) startTransition();
     } else if (lower === "p" || key === "Escape") {
@@ -1849,7 +2173,7 @@
         /* ignore */
       }
       button.classList.add("active");
-      if (!game || game.over || game.paused || game.transition) return;
+      if (!game || game.over || game.paused || game.transition || game.deploying) return;
       keys[direction] = true;
     };
 
@@ -1876,7 +2200,7 @@
     });
 
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden && game && !game.over && !game.paused && !game.transition) {
+      if (document.hidden && game && !game.over && !game.paused && !game.transition && !game.deploying) {
         pauseGame(true);
       }
     });
@@ -1892,19 +2216,60 @@
     ui.closeHelpBtn.addEventListener("click", closeHelp);
     ui.helpStartBtn.addEventListener("click", closeHelp);
 
+    ui.buildTowerBtn.addEventListener("click", confirmBuild);
+    ui.cancelDeployBtn.addEventListener("click", closeDeployment);
+    ui.closeDeployBtn.addEventListener("click", closeDeployment);
+    ui.deployOverlay.addEventListener("pointerdown", (event) => {
+      if (event.target === ui.deployOverlay) closeDeployment();
+    });
+
     bindHoldButton(ui.touchLeft, "left");
     bindHoldButton(ui.touchRight, "right");
 
-    ui.touchFlip.addEventListener("pointerdown", (event) => {
+    ui.touchJump.addEventListener("pointerdown", (event) => {
       event.preventDefault();
       initAudio();
-      toggleShape();
+      jumpPlayer();
     });
 
     ui.touchRift.addEventListener("pointerdown", (event) => {
       event.preventDefault();
       initAudio();
       startTransition();
+    });
+
+    ui.stage.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      if (!game || game.over || game.paused || game.transition || game.deploying) return;
+      const padIndex = hitTestPad(event.clientX, event.clientY);
+      if (padIndex >= 0) openDeployment(padIndex);
+    });
+
+    ui.stage.addEventListener("pointermove", (event) => {
+      if (!game || game.lane !== "blue" || game.over || game.paused || game.transition || game.deploying) {
+        game.hoverPad = null;
+        ui.stage.style.cursor = "default";
+        return;
+      }
+      const padIndex = hitTestPad(event.clientX, event.clientY);
+      game.hoverPad = padIndex >= 0 ? padIndex : null;
+      ui.stage.style.cursor = padIndex >= 0 ? "pointer" : "default";
+    });
+
+    ui.stage.addEventListener("pointerleave", () => {
+      if (game) game.hoverPad = null;
+      ui.stage.style.cursor = "default";
+    });
+
+    // Touch devices have no right-click: tapping a node opens deployment.
+    ui.stage.addEventListener("pointerdown", (event) => {
+      if (event.pointerType === "mouse") return;
+      if (!game || game.over || game.paused || game.transition || game.deploying) return;
+      const padIndex = hitTestPad(event.clientX, event.clientY);
+      if (padIndex >= 0) {
+        event.preventDefault();
+        openDeployment(padIndex);
+      }
     });
 
     window.addEventListener("pointerdown", initAudio, { passive: true });
@@ -1942,7 +2307,23 @@
         game.player.x = CONFIG.CENTER;
         startTransition();
       },
-      toggleShape,
+      jump: jumpPlayer,
+      deploy(padIndex = 0) {
+        openDeployment(padIndex);
+      },
+      build: confirmBuild,
+      closeDeploy: closeDeployment,
+      padScreen(padIndex = 0) {
+        if (!game) return null;
+        const pad = padCenter(padIndex);
+        return { x: (pad.x - game.camera.x) * zoom, y: pad.y * zoom, worldX: pad.x, worldY: pad.y };
+      },
+      setPoints(value = 0) {
+        if (!game) return;
+        game.score = Math.max(0, Math.floor(value));
+        updateHUD(true);
+        if (game.deploying) updateDeployPanel();
+      },
       addSlime(lane = "red", side = "left", distance = 0.3) {
         if (!game) return;
         const x =
