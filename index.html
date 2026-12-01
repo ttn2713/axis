@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#f2f1ec">
   <meta name="description" content="十字回廊——由基本几何体构成的横向卷轴塔防。">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23f2f1ec'/%3E%3Crect x='4' y='15' width='24' height='2' fill='%23e23b2e'/%3E%3Crect x='15' y='4' width='2' height='24' fill='%232f55d9'/%3E%3Crect x='13' y='13' width='6' height='6' fill='%230b0b0b'/%3E%3C/svg%3E">
-  <title>十字回廊</title>
+  <title>十字回廊 v0.0.4</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -18,7 +18,7 @@
         <span class="brand-mark" aria-hidden="true"><i></i><b></b></span>
         <div class="brand-copy">
           <h1>十字回廊</h1>
-          <p>红蓝双轴 · 几何塔防</p>
+          <p>红蓝双轴 · 几何塔防 · v0.0.4</p>
         </div>
       </div>
 
@@ -28,7 +28,7 @@
           <span id="waveStatus">首波准备</span>
         </div>
         <div class="wave-time-row">
-          <b id="countdown">00:20</b>
+          <b id="countdown">00:05</b>
           <span>距下一波</span>
         </div>
         <div class="wave-meter" aria-hidden="true"><i id="waveFill"></i></div>
@@ -74,11 +74,11 @@
 
     <div id="toast" class="toast" aria-live="polite">
       <span class="toast-mark" aria-hidden="true"></span>
-      <span id="toastText">A / D 移动 · 空格跳跃 · E 进入中央裂缝</span>
+      <span id="toastText">A / D 移动 · 空格跳跃 · E 勾爪 · S 进入中央裂缝</span>
     </div>
 
     <div id="riftPrompt" class="rift-prompt" aria-live="polite">
-      <span class="keycap" id="riftKey">E</span>
+      <span class="keycap" id="riftKey">S</span>
       <span class="rift-copy">
         <b id="riftMain">进入裂缝</b>
         <small id="riftSub">俯视切换 → 蓝轴 / 经济区</small>
@@ -93,7 +93,9 @@
           <span class="divider"></span>
           <span class="keycap small space-key">空格</span><span class="control-word">跳跃</span>
           <span class="divider"></span>
-          <span class="keycap small">E</span><span class="control-word">裂缝</span>
+          <span class="keycap small">E</span><span class="control-word">勾爪</span>
+          <span class="divider"></span>
+          <span class="keycap small">S</span><span class="control-word">裂缝</span>
           <span class="divider"></span>
           <span class="keycap small">P</span><span class="control-word">暂停</span>
         </div>
@@ -125,7 +127,8 @@
       </div>
       <div class="touch-actions">
         <button class="touch-btn action-btn" id="touchJump" type="button" aria-label="跳跃">跳跃<small>空格</small></button>
-        <button class="touch-btn action-btn rift-btn" id="touchRift" type="button" aria-label="进入中央裂缝">裂缝<small>E</small></button>
+        <button class="touch-btn action-btn" id="touchGrapple" type="button" aria-label="发射勾爪">勾爪<small>E</small></button>
+        <button class="touch-btn action-btn rift-btn" id="touchRift" type="button" aria-label="进入中央裂缝">裂缝<small>S</small></button>
       </div>
     </div>
 
@@ -150,13 +153,31 @@
 
         <div class="deploy-cost-row">
           <span>消耗点数</span>
-          <b>200</b>
+          <b>400</b>
           <small>当前点数 <strong id="deployPoints">0</strong></small>
         </div>
         <p id="deployMessage" class="deploy-message"></p>
         <div class="deploy-actions">
           <button id="buildTowerBtn" class="primary-btn" type="button"><span>建造箭塔</span><kbd>回车</kbd></button>
           <button id="cancelDeployBtn" class="secondary-btn" type="button">取消</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="removeOverlay" class="overlay remove-overlay" hidden aria-modal="true" role="dialog" aria-labelledby="removeTitle">
+      <div class="overlay-card compact remove-card">
+        <button id="closeRemoveBtn" class="modal-close" type="button" aria-label="取消删除">×</button>
+        <span class="overline">拆除模式 · 时间暂停</span>
+        <h2 id="removeTitle">删除箭塔</h2>
+        <p class="overlay-cn">节点 <b id="removeNode">1</b> 的箭塔将被删除，蓝轴虚影与红轴实体同时移除。</p>
+        <div class="deploy-cost-row">
+          <span>返还点数</span>
+          <b id="removeRefund">100</b>
+          <small>返还建造消耗的 25%</small>
+        </div>
+        <div class="deploy-actions">
+          <button id="confirmRemoveBtn" class="primary-btn danger-btn" type="button"><span>确认删除</span><kbd>回车</kbd></button>
+          <button id="cancelRemoveBtn" class="secondary-btn" type="button">取消</button>
         </div>
       </div>
     </section>
@@ -188,33 +209,33 @@
     <section id="helpOverlay" class="overlay" hidden aria-modal="true" role="dialog" aria-labelledby="helpTitle">
       <div class="overlay-card help-card">
         <button id="closeHelpBtn" class="modal-close" type="button" aria-label="关闭说明">×</button>
-        <span class="overline">系统说明 / 03</span>
+        <span class="overline">系统说明 / 04</span>
         <h2 id="helpTitle">几何规则</h2>
         <div class="help-grid">
           <article>
             <span class="help-index">01</span>
             <h3>红轴黑圆</h3>
-            <p>左右两扇边缘传送门平时是黑色细线。每 20 秒展开成黑色长方形，各释放 2 个黑色圆形；每个黑圆拥有 3 点生命。</p>
+            <p>首波在 5 秒后到达。每 20 秒，两扇边缘传送门展开并各自输送黑色圆形；每门数量为波次 +1，第四波达到 5 只后保持上限。每个黑圆拥有 5 点生命。</p>
           </article>
           <article>
             <span class="help-index">02</span>
-            <h3>跳跃与弩箭</h3>
-            <p>按空格让矩形角色跳跃。弩箭固定在矩形顶部，会自动瞄准最近的敌人，每秒发射 1 次，伤害 1。</p>
+            <h3>跳跃与勾爪</h3>
+            <p>按空格跳跃；按 E 发射勾爪。勾爪可以抓住黑圆、平台和已建箭塔，并把角色拽向目标；传送门无法被抓取。中央裂缝互动改为按 S。</p>
           </article>
           <article>
             <span class="help-index">03</span>
             <h3>蓝轴部署</h3>
-            <p>在蓝轴的方形加号上右键（触屏轻触）进入部署模式，时间暂停。基础箭塔消耗 200 点，建造后会在红轴同一位置生成实体。</p>
+            <p>在蓝轴的方形加号上右键（触屏轻触）进入部署模式，时间暂停。基础箭塔消耗 400 点，建造后会在红轴同一位置生成实体。</p>
           </article>
           <article>
             <span class="help-index">04</span>
-            <h3>虚影同步</h3>
-            <p>蓝轴上的箭塔保持虚影形态；红轴上的怪物也会在蓝轴投射位置同步的虚影，方便你在经济区观察战况。</p>
+            <h3>拆除与虚影</h3>
+            <p>再次右键已部署的节点可确认删除箭塔，返还建造消耗的 25%（100 点）。蓝轴箭塔保持虚影形态，红轴黑圆也会投射同步的位置虚影。</p>
           </article>
         </div>
         <div class="help-note">
           <span>提示</span>
-          <p>每击破一个黑圆获得 100 点。部署期间时间、波次与怪物全部冻结；完成建造或取消后恢复。</p>
+          <p>每击破一个黑圆获得 100 点。部署或拆除期间时间、波次与怪物全部冻结；完成或取消后恢复。</p>
         </div>
         <button id="helpStartBtn" class="primary-btn" type="button"><span>返回</span><kbd>H</kbd></button>
       </div>

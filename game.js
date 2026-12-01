@@ -6,11 +6,11 @@
   /* ================================================================ */
 
   const CONFIG = {
-    WORLD_W: 1700,
-    CENTER: 850,
-    PORTAL_L: 230,
-    PORTAL_R: 1470,
-    FIRST_WAVE: 20,
+    WORLD_W: 3000,
+    CENTER: 1500,
+    PORTAL_L: 228,
+    PORTAL_R: 2772,
+    FIRST_WAVE: 5,
     WAVE_EVERY: 20,
     CORE_MAX: 10,
     PLAYER_SPEED: 245,
@@ -24,7 +24,7 @@
     ATTACK_RANGE: 470,
     BOLT_SPEED: 1000,
     SLIME_RADIUS: 10.5,
-    SLIME_HP: 3,
+    SLIME_HP: 5,
     SLIME_SPEED: 27,
     RIFT_RADIUS: 78,
     RIFT_STAND_OFFSET: 56,
@@ -33,12 +33,17 @@
     TRANSITION_TIME: 2.2,
     PAD_OFFSETS: [-390, -225, 225, 390],
     PAD_TOP: 34,
-    TOWER_COST: 200,
+    TOWER_COST: 400,
+    TOWER_REFUND_RATE: 0.25,
     TOWER_RANGE: 390,
     TOWER_INTERVAL: 1.25,
     TOWER_DAMAGE: 1,
     TOWER_W: 20,
     TOWER_H: 32,
+    GRAPPLE_RANGE: 620,
+    GRAPPLE_PLATFORM_REACH: 360,
+    GRAPPLE_SPEED: 1100,
+    GRAPPLE_COOLDOWN: 0.9,
   };
 
   const C = {
@@ -161,6 +166,7 @@
     touchLeft: $("#touchLeft"),
     touchRight: $("#touchRight"),
     touchJump: $("#touchJump"),
+    touchGrapple: $("#touchGrapple"),
     touchRift: $("#touchRift"),
     deployOverlay: $("#deployOverlay"),
     deployNode: $("#deployNode"),
@@ -169,6 +175,12 @@
     buildTowerBtn: $("#buildTowerBtn"),
     cancelDeployBtn: $("#cancelDeployBtn"),
     closeDeployBtn: $("#closeDeployBtn"),
+    removeOverlay: $("#removeOverlay"),
+    removeNode: $("#removeNode"),
+    removeRefund: $("#removeRefund"),
+    confirmRemoveBtn: $("#confirmRemoveBtn"),
+    cancelRemoveBtn: $("#cancelRemoveBtn"),
+    closeRemoveBtn: $("#closeRemoveBtn"),
     screenFlash: $("#screenFlash"),
   };
 
@@ -305,12 +317,22 @@
     jump() {
       tone(220, 420, 0.08, "triangle", 0.02);
     },
+    grapple() {
+      tone(180, 620, 0.14, "triangle", 0.022);
+    },
+    grappleEnd() {
+      tone(320, 140, 0.08, "square", 0.018);
+    },
     towerShot() {
       tone(160, 90, 0.035, "square", 0.018);
     },
     build() {
       tone(280, 180, 0.09, "square", 0.025);
       tone(180, 360, 0.12, "triangle", 0.018, 0.05);
+    },
+    remove() {
+      tone(300, 120, 0.13, "square", 0.022);
+      tone(160, 70, 0.12, "triangle", 0.016, 0.04);
     },
     warp() {
       tone(120, 680, 0.5, "sine", 0.04);
@@ -394,6 +416,7 @@
       },
       towers: [],
       deploying: null,
+      removing: null,
       hoverPad: null,
       bolts: [],
       particles: [],
@@ -404,6 +427,8 @@
         shakeX: 0,
         shakeY: 0,
       },
+      grapple: null,
+      grappleCooldown: 0,
       transition: null,
       paused: false,
       over: false,
@@ -463,9 +488,10 @@
 
   function announceWave() {
     const serial = ++announceSerial;
+    const perPortal = waveEnemyCount(game.wave);
     setText(ui.announceKicker, `第 ${pad(game.wave)} 波`);
     setText(ui.announceTitle, "传送门展开");
-    setText(ui.announceSub, "2 扇门 / 4 个目标");
+    setText(ui.announceSub, `2 扇门 / ${perPortal * 2} 个目标`);
     ui.announce.classList.add("visible");
     window.clearTimeout(announceWave.timer);
     announceWave.timer = window.setTimeout(() => {
@@ -498,11 +524,12 @@
     ui.pauseOverlay.hidden = true;
     ui.helpOverlay.hidden = true;
     ui.deployOverlay.hidden = true;
+    ui.removeOverlay.hidden = true;
     ui.announce.classList.remove("visible");
     ui.toast.classList.remove("show");
     ui.riftPrompt.classList.remove("visible");
     ui.threatBadge.classList.remove("visible", "urgent");
-    ui.app.classList.remove("is-transitioning", "is-deploying");
+    ui.app.classList.remove("is-transitioning", "is-deploying", "is-removing");
     ui.app.classList.toggle("is-muted", muted);
     ui.audioBtn.setAttribute("aria-pressed", String(muted));
     ui.audioBtn.setAttribute("aria-label", muted ? "开启声音" : "关闭声音");
@@ -523,7 +550,7 @@
 
     window.setTimeout(() => {
       if (!game || game.over) return;
-      showToast("A / D 移动 · 空格跳跃 · E 进入中央裂缝", 6200);
+      showToast("A / D 移动 · 空格跳跃 · E 勾爪 · S 进入中央裂缝", 6200);
     }, 550);
   }
 
@@ -534,8 +561,11 @@
     game.player.target = null;
     game.transition = null;
     game.deploying = null;
-    ui.app.classList.remove("is-transitioning", "is-deploying");
+    game.removing = null;
+    game.grapple = null;
+    ui.app.classList.remove("is-transitioning", "is-deploying", "is-removing");
     ui.deployOverlay.hidden = true;
+    ui.removeOverlay.hidden = true;
     keys.left = false;
     keys.right = false;
 
@@ -556,7 +586,7 @@
   }
 
   function pauseGame(auto = false) {
-    if (!game || game.over || game.transition || game.deploying) return;
+    if (!game || game.over || game.transition || game.deploying || game.removing) return;
     if (!ui.helpOverlay.hidden) return;
     game.paused = true;
     keys.left = false;
@@ -574,7 +604,7 @@
   }
 
   function togglePause() {
-    if (!game || game.over || game.transition || game.deploying) return;
+    if (!game || game.over || game.transition || game.deploying || game.removing) return;
     if (!ui.helpOverlay.hidden) {
       closeHelp();
       return;
@@ -584,7 +614,7 @@
   }
 
   function openHelp() {
-    if (!game || game.over || game.transition || game.deploying) return;
+    if (!game || game.over || game.transition || game.deploying || game.removing) return;
     helpWasPaused = game.paused;
     game.paused = true;
     keys.left = false;
@@ -607,9 +637,9 @@
   /* ================================================================ */
 
   function jumpPlayer() {
-    if (!game || game.over || game.paused || game.transition || game.deploying) return;
+    if (!game || game.over || game.paused || game.transition || game.deploying || game.removing) return;
     const p = game.player;
-    if (!p.grounded) return;
+    if (!p.grounded || game.grapple) return;
     p.grounded = false;
     p.vy = CONFIG.JUMP_SPEED;
     sfx.jump();
@@ -659,12 +689,11 @@
   }
 
   function openDeployment(padIndex) {
-    if (!game || game.over || game.paused || game.transition || game.deploying) return;
+    if (!game || game.over || game.paused || game.transition || game.deploying || game.removing) return;
     if (game.lane !== "blue") return;
 
     if (towerAtPad(padIndex)) {
-      showToast(`节点 ${padIndex + 1} 已经部署了箭塔。`, 2200);
-      sfx.deny();
+      openRemoval(padIndex);
       return;
     }
 
@@ -702,6 +731,7 @@
     game.towers.push({
       padIndex,
       x: pad.x,
+      cost: CONFIG.TOWER_COST,
       cooldown: 0,
       aim: -Math.PI / 2,
       target: null,
@@ -714,6 +744,61 @@
     sfx.build();
   }
 
+  function updateRemovePanel() {
+    if (!game || !game.removing) return;
+    const tower = towerAtPad(game.removing.padIndex);
+    const refund = tower ? Math.floor((tower.cost || CONFIG.TOWER_COST) * CONFIG.TOWER_REFUND_RATE) : 0;
+    setText(ui.removeNode, String(game.removing.padIndex + 1));
+    setText(ui.removeRefund, String(refund));
+  }
+
+  function openRemoval(padIndex) {
+    if (!game || game.over || game.paused || game.transition || game.deploying || game.removing) return;
+    if (game.lane !== "blue") return;
+    if (!towerAtPad(padIndex)) return;
+
+    game.removing = { padIndex };
+    game.player.vx = 0;
+    keys.left = false;
+    keys.right = false;
+    ui.removeOverlay.hidden = false;
+    ui.app.classList.add("is-removing");
+    ui.riftPrompt.classList.remove("visible");
+    updateRemovePanel();
+    sfx.ui();
+  }
+
+  function closeRemoval() {
+    if (!game || !game.removing) return;
+    game.removing = null;
+    ui.removeOverlay.hidden = true;
+    ui.app.classList.remove("is-removing");
+    updateHUD(true);
+    sfx.ui();
+  }
+
+  function confirmRemoval() {
+    if (!game || !game.removing) return;
+    const padIndex = game.removing.padIndex;
+    const towerIndex = game.towers.findIndex((tower) => tower.padIndex === padIndex);
+    if (towerIndex < 0) {
+      closeRemoval();
+      return;
+    }
+    const tower = game.towers[towerIndex];
+    const refund = Math.floor((tower.cost || CONFIG.TOWER_COST) * CONFIG.TOWER_REFUND_RATE);
+    const pad = padCenter(padIndex);
+    game.towers.splice(towerIndex, 1);
+    game.score += refund;
+    game.removing = null;
+    ui.removeOverlay.hidden = true;
+    ui.app.classList.remove("is-removing");
+    updateHUD(true);
+    burstBlack(pad.x, groundY - 14, 8, 0.6, C.blue);
+    showToast(`已删除节点 ${padIndex + 1} 的箭塔，返还 ${refund} 点。`, 3000);
+    sfx.remove();
+  }
+
   /* ================================================================ */
   /*  top-down transition                                              */
   /* ================================================================ */
@@ -723,7 +808,7 @@
   }
 
   function startTransition() {
-    if (!game || game.over || game.paused || game.transition || game.deploying) return;
+    if (!game || game.over || game.paused || game.transition || game.deploying || game.removing) return;
 
     initAudio();
 
@@ -750,6 +835,10 @@
     game.player.x = CONFIG.CENTER;
     game.player.vx = 0;
     game.player.target = null;
+    game.player.jumpY = 0;
+    game.player.vy = 0;
+    game.player.grounded = true;
+    game.grapple = null;
     game.bolts.length = 0;
     ui.app.classList.add("is-transitioning");
     ui.riftPrompt.classList.remove("visible");
@@ -779,9 +868,9 @@
       ui.app.classList.remove("is-transitioning");
       addShake(2);
       if (game.lane === "blue") {
-        showToast("已进入蓝轴经济区。在方形节点上右键可部署箭塔。", 3800);
+        showToast("已进入蓝轴经济区。方形节点右键部署，已建节点右键拆除。", 3800);
       } else {
-        showToast("已进入红轴战斗区。边缘传送门每 20 秒展开。", 3000);
+        showToast("已进入红轴战斗区。E 勾爪，S 靠近裂缝切换。", 3000);
       }
     }
   }
@@ -790,15 +879,21 @@
   /*  waves / portals / enemies                                        */
   /* ================================================================ */
 
+  function waveEnemyCount(waveNumber) {
+    return Math.min(5, Math.max(1, waveNumber) + 1);
+  }
+
   function spawnWave() {
     if (!game || game.over) return;
     game.wave += 1;
     const base = game.time;
+    const perPortal = waveEnemyCount(game.wave);
     game.red.lastWaveAt = base;
 
     for (const side of ["left", "right"]) {
-      game.red.spawnQueue.push({ at: base + 0.32, side, slot: 0 });
-      game.red.spawnQueue.push({ at: base + 0.66, side, slot: 1 });
+      for (let i = 0; i < perPortal; i += 1) {
+        game.red.spawnQueue.push({ at: base + 0.28 + i * 0.2, side, slot: i });
+      }
     }
 
     game.nextWaveAt = base + CONFIG.WAVE_EVERY;
@@ -937,25 +1032,133 @@
     return best;
   }
 
+  function selectGrappleTarget() {
+    const p = game.player;
+    const dir = p.facing || 1;
+    let bestEnemy = null;
+    let bestEnemyDist = Infinity;
+    for (const enemy of game.red.enemies) {
+      if (enemy.dead || enemy.phase !== "walk") continue;
+      const distance = (enemy.x - p.x) * dir;
+      if (distance < 12 || distance > CONFIG.GRAPPLE_RANGE) continue;
+      if (distance < bestEnemyDist) {
+        bestEnemyDist = distance;
+        bestEnemy = enemy;
+      }
+    }
+    if (bestEnemy) {
+      return { type: "enemy", target: bestEnemy, x: bestEnemy.x, y: groundY - bestEnemy.radius };
+    }
+
+    let bestTower = null;
+    let bestTowerDist = Infinity;
+    for (const tower of game.towers) {
+      const distance = (tower.x - p.x) * dir;
+      if (distance < 12 || distance > CONFIG.GRAPPLE_RANGE) continue;
+      if (distance < bestTowerDist) {
+        bestTowerDist = distance;
+        bestTower = tower;
+      }
+    }
+    if (bestTower) {
+      return { type: "tower", target: bestTower, x: bestTower.x, y: groundY - CONFIG.TOWER_H * 0.5 };
+    }
+
+    const left = CONFIG.PORTAL_L - 32 + 20;
+    const right = CONFIG.PORTAL_R + 32 - 20;
+    const targetX = clamp(p.x + dir * CONFIG.GRAPPLE_PLATFORM_REACH, left, right);
+    if (Math.abs(targetX - p.x) < 30) return null;
+    return { type: "platform", target: null, x: targetX, y: groundY };
+  }
+
+  function fireGrapple() {
+    if (!game || game.over || game.paused || game.transition || game.deploying || game.removing) return;
+    if (game.lane !== "red") {
+      showToast("勾爪只能抓住红轴上的黑色几何。", 1900);
+      return;
+    }
+    if (game.grapple || game.grappleCooldown > 0) return;
+
+    const target = selectGrappleTarget();
+    if (!target) {
+      showToast("前方没有可抓取的黑色几何。", 1600);
+      return;
+    }
+
+    const p = game.player;
+    const distance = Math.abs(target.x - p.x);
+    game.grapple = {
+      type: target.type,
+      target: target.target,
+      anchorX: target.x,
+      anchorY: target.y,
+      startX: p.x,
+      t: 0,
+      duration: clamp(distance / CONFIG.GRAPPLE_SPEED, 0.2, 0.5),
+      arc: clamp(14 + distance * 0.07, 20, 48),
+    };
+    p.vx = 0;
+    p.vy = 0;
+    p.grounded = false;
+    p.facing = target.x >= p.x ? 1 : -1;
+    addShake(1.2);
+    sfx.grapple();
+  }
+
+  function updateGrappleMotion(dt) {
+    const p = game.player;
+    const g = game.grapple;
+    g.t += dt;
+
+    if (g.type === "enemy" && g.target && !g.target.dead) {
+      g.anchorX = g.target.x;
+      g.anchorY = groundY - g.target.radius;
+    }
+
+    const progress = clamp(g.t / g.duration, 0, 1);
+    p.x = lerp(g.startX, g.anchorX, easeOutCubic(progress));
+    p.jumpY = Math.sin(progress * Math.PI) * g.arc;
+    p.vx = 0;
+    p.vy = 0;
+    p.grounded = false;
+
+    if (progress >= 1) {
+      p.x = clamp(g.anchorX, CONFIG.PORTAL_L - 22, CONFIG.PORTAL_R + 22);
+      p.jumpY = 0;
+      p.vy = 0;
+      p.grounded = true;
+      burstBlack(g.anchorX, g.anchorY, 6, 0.5);
+      game.grapple = null;
+      game.grappleCooldown = CONFIG.GRAPPLE_COOLDOWN;
+      sfx.grappleEnd();
+    }
+  }
+
   function updatePlayer(dt) {
     const p = game.player;
-    const axis = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
-    const targetV = axis * CONFIG.PLAYER_SPEED;
-    const accel = axis !== 0 ? CONFIG.PLAYER_ACCEL : CONFIG.PLAYER_DECEL;
+    game.grappleCooldown = Math.max(0, game.grappleCooldown - dt);
 
-    if (p.vx < targetV) p.vx = Math.min(p.vx + accel * dt, targetV);
-    else if (p.vx > targetV) p.vx = Math.max(p.vx - accel * dt, targetV);
+    if (game.grapple) {
+      updateGrappleMotion(dt);
+    } else {
+      const axis = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+      const targetV = axis * CONFIG.PLAYER_SPEED;
+      const accel = axis !== 0 ? CONFIG.PLAYER_ACCEL : CONFIG.PLAYER_DECEL;
 
-    p.x = clamp(p.x + p.vx * dt, CONFIG.PORTAL_L - 22, CONFIG.PORTAL_R + 22);
-    if (Math.abs(p.vx) > 4) p.facing = p.vx > 0 ? 1 : -1;
+      if (p.vx < targetV) p.vx = Math.min(p.vx + accel * dt, targetV);
+      else if (p.vx > targetV) p.vx = Math.max(p.vx - accel * dt, targetV);
 
-    if (!p.grounded) {
-      p.jumpY += p.vy * dt;
-      p.vy -= CONFIG.GRAVITY * dt;
-      if (p.jumpY <= 0) {
-        p.jumpY = 0;
-        p.vy = 0;
-        p.grounded = true;
+      p.x = clamp(p.x + p.vx * dt, CONFIG.PORTAL_L - 22, CONFIG.PORTAL_R + 22);
+      if (Math.abs(p.vx) > 4) p.facing = p.vx > 0 ? 1 : -1;
+
+      if (!p.grounded) {
+        p.jumpY += p.vy * dt;
+        p.vy -= CONFIG.GRAVITY * dt;
+        if (p.jumpY <= 0) {
+          p.jumpY = 0;
+          p.vy = 0;
+          p.grounded = true;
+        }
       }
     }
 
@@ -1169,7 +1372,7 @@
   /* ================================================================ */
 
   function update(dt) {
-    if (!game || game.paused || game.over || game.deploying) return;
+    if (!game || game.paused || game.over || game.deploying || game.removing) return;
 
     if (game.transition) {
       updateTransition(dt);
@@ -1231,14 +1434,17 @@
       !game.paused &&
       !game.over &&
       !game.deploying &&
+      !game.removing &&
       Math.abs(game.player.x - CONFIG.CENTER) <= CONFIG.RIFT_RADIUS;
     ui.riftPrompt.classList.toggle("visible", showPrompt);
     ui.touchRift.classList.toggle("near", showPrompt);
+    ui.touchGrapple.classList.toggle("active", !!game.grapple);
 
     const showThreat =
       game.lane === "blue" &&
       !game.transition &&
       !game.deploying &&
+      !game.removing &&
       !game.over &&
       (hostiles > 0 || game.red.portalOpen > 0.08);
     ui.threatBadge.classList.toggle("visible", showThreat);
@@ -1257,7 +1463,10 @@
 
     const ready = game.lane === "red" ? 1 - clamp(game.player.cooldown / CONFIG.ATTACK_INTERVAL, 0, 1) : 0;
     ui.chargeFill.style.transform = `scaleX(${ready.toFixed(3)})`;
-    setText(ui.weaponState, game.lane === "blue" ? "待命" : game.player.target ? "锁定中" : "每秒 1 发");
+    setText(
+      ui.weaponState,
+      game.lane === "blue" ? "待命" : game.grapple ? "勾爪牵引" : game.player.target ? "锁定中" : "每秒 1 发"
+    );
 
     if (force) {
       updateLaneChrome();
@@ -1344,9 +1553,54 @@
       drawTowers();
     }
     drawPlayer();
+    drawGrapple();
     if (game.lane === "red") drawBolts();
     drawParticles();
     drawFloaters();
+  }
+
+  function drawGrapple() {
+    if (!game.grapple) return;
+    const mount = crossbowMount();
+    const g = game.grapple;
+    const dx = g.anchorX - mount.x;
+    const dy = g.anchorY - mount.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 2) return;
+    const ux = dx / dist;
+    const uy = dy / dist;
+
+    ctx.save();
+    ctx.strokeStyle = C.ink;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(mount.x, mount.y);
+    ctx.lineTo(g.anchorX, g.anchorY);
+    ctx.stroke();
+
+    // Small chain ticks.
+    ctx.lineWidth = 1;
+    for (let d = 24; d < dist - 8; d += 26) {
+      const x = mount.x + ux * d;
+      const y = mount.y + uy * d;
+      ctx.beginPath();
+      ctx.moveTo(x - uy * 3, y + ux * 3);
+      ctx.lineTo(x + uy * 3, y - ux * 3);
+      ctx.stroke();
+    }
+
+    // Hook.
+    ctx.fillStyle = C.ink;
+    ctx.beginPath();
+    ctx.moveTo(g.anchorX, g.anchorY);
+    ctx.lineTo(g.anchorX - ux * 9 - uy * 4, g.anchorY - uy * 9 + ux * 4);
+    ctx.lineTo(g.anchorX - ux * 9 + uy * 4, g.anchorY - uy * 9 - ux * 4);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = C.red;
+    ctx.fillRect(g.anchorX - 2, g.anchorY - 2, 4, 4);
+    ctx.restore();
   }
 
   function drawCrossGuide() {
@@ -1432,9 +1686,11 @@
       ctx.textAlign = "center";
       ctx.fillText(label, x, groundY - height - 9);
 
+      const portalActive = game.red.portalOpen > 0.05 && game.wave > 0;
+      const perPortal = waveEnemyCount(portalActive ? game.wave : game.wave + 1);
       ctx.fillStyle = rgba(C.ink, 0.34);
       ctx.font = `7.5px ${SANS}`;
-      ctx.fillText("2只 / 20秒", x, groundY + 21);
+      ctx.fillText(`每门 ${perPortal}只 · 5血`, x, groundY + 21);
       ctx.restore();
     }
   }
@@ -1487,7 +1743,7 @@
     ctx.fillStyle = rgba(C.blue, 0.6);
     ctx.font = `8px ${SANS}`;
     ctx.fillText(
-      coarsePointer ? "轻触方形节点部署箭塔 · 消耗 200 点" : "右键方形节点部署箭塔 · 消耗 200 点",
+      coarsePointer ? "轻触节点部署 / 拆除 · 箭塔 400 点" : "右键节点部署 / 拆除 · 箭塔 400 点",
       CONFIG.CENTER,
       groundY - 152
     );
@@ -2083,6 +2339,31 @@
   /*  render loop                                                      */
   /* ================================================================ */
 
+  function drawEdgeMarkers() {
+    if (game.lane !== "red" || game.transition || game.deploying || game.removing) return;
+    const leftScreen = (CONFIG.PORTAL_L - game.camera.x) * zoom;
+    const rightScreen = (CONFIG.PORTAL_R - game.camera.x) * zoom;
+    const y = groundScreenY - 72;
+    const leftCount = game.red.enemies.filter((enemy) => !enemy.dead && enemy.x < CONFIG.CENTER).length;
+    const rightCount = game.red.enemies.filter((enemy) => !enemy.dead && enemy.x >= CONFIG.CENTER).length;
+
+    ctx.save();
+    ctx.font = `8px ${SANS}`;
+    ctx.textBaseline = "middle";
+
+    if (leftScreen < 24) {
+      ctx.fillStyle = leftCount > 0 ? C.red : C.ink;
+      ctx.textAlign = "left";
+      ctx.fillText(`← 左门${leftCount > 0 ? ` · ${leftCount}` : ""}`, 18, y);
+    }
+    if (rightScreen > W - 24) {
+      ctx.fillStyle = rightCount > 0 ? C.red : C.ink;
+      ctx.textAlign = "right";
+      ctx.fillText(`${rightCount > 0 ? `${rightCount} · ` : ""}右门 →`, W - 18, y);
+    }
+    ctx.restore();
+  }
+
   function render() {
     if (!game) return;
 
@@ -2096,6 +2377,7 @@
     drawWorld();
     ctx.restore();
 
+    drawEdgeMarkers();
     if (game.transition) drawTransition();
   }
 
@@ -2108,7 +2390,7 @@
     const lower = key.toLowerCase();
 
     if (
-      ["arrowleft", "arrowright", "arrowup", "arrowdown", " ", "spacebar", "e", "p", "h", "m", "r"].includes(lower) ||
+      ["arrowleft", "arrowright", "arrowup", "arrowdown", " ", "spacebar", "e", "s", "p", "h", "m", "r"].includes(lower) ||
       key === "?"
     ) {
       event.preventDefault();
@@ -2122,22 +2404,28 @@
       return;
     }
 
+    if (!ui.removeOverlay.hidden) {
+      if (key === "Escape") closeRemoval();
+      else if (lower === "enter") confirmRemoval();
+      return;
+    }
+
     if (!ui.helpOverlay.hidden) {
-      if (lower === "e" || lower === "h" || key === "Escape") closeHelp();
+      if (lower === "h" || key === "Escape") closeHelp();
       return;
     }
 
     if (!ui.pauseOverlay.hidden) {
-      if (lower === "p" || lower === "e" || key === "Escape") resumeGame();
+      if (lower === "p" || key === "Escape") resumeGame();
       return;
     }
 
     if (!ui.gameoverOverlay.hidden) {
-      if (lower === "r" || lower === "e" || lower === "enter" || lower === " ") resetGame();
+      if (lower === "r" || lower === "enter" || lower === " ") resetGame();
       return;
     }
 
-    if (!game || game.over || game.transition || game.deploying) return;
+    if (!game || game.over || game.transition || game.deploying || game.removing) return;
 
     if (lower === "a" || key === "ArrowLeft") {
       keys.left = true;
@@ -2146,6 +2434,8 @@
     } else if (lower === " " || lower === "spacebar") {
       if (!event.repeat) jumpPlayer();
     } else if (lower === "e") {
+      if (!event.repeat) fireGrapple();
+    } else if (lower === "s") {
       if (!event.repeat) startTransition();
     } else if (lower === "p" || key === "Escape") {
       if (!event.repeat) togglePause();
@@ -2173,7 +2463,7 @@
         /* ignore */
       }
       button.classList.add("active");
-      if (!game || game.over || game.paused || game.transition || game.deploying) return;
+      if (!game || game.over || game.paused || game.transition || game.deploying || game.removing) return;
       keys[direction] = true;
     };
 
@@ -2200,7 +2490,15 @@
     });
 
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden && game && !game.over && !game.paused && !game.transition && !game.deploying) {
+      if (
+        document.hidden &&
+        game &&
+        !game.over &&
+        !game.paused &&
+        !game.transition &&
+        !game.deploying &&
+        !game.removing
+      ) {
         pauseGame(true);
       }
     });
@@ -2223,6 +2521,13 @@
       if (event.target === ui.deployOverlay) closeDeployment();
     });
 
+    ui.confirmRemoveBtn.addEventListener("click", confirmRemoval);
+    ui.cancelRemoveBtn.addEventListener("click", closeRemoval);
+    ui.closeRemoveBtn.addEventListener("click", closeRemoval);
+    ui.removeOverlay.addEventListener("pointerdown", (event) => {
+      if (event.target === ui.removeOverlay) closeRemoval();
+    });
+
     bindHoldButton(ui.touchLeft, "left");
     bindHoldButton(ui.touchRight, "right");
 
@@ -2230,6 +2535,12 @@
       event.preventDefault();
       initAudio();
       jumpPlayer();
+    });
+
+    ui.touchGrapple.addEventListener("pointerdown", (event) => {
+      event.preventDefault();
+      initAudio();
+      fireGrapple();
     });
 
     ui.touchRift.addEventListener("pointerdown", (event) => {
@@ -2240,13 +2551,13 @@
 
     ui.stage.addEventListener("contextmenu", (event) => {
       event.preventDefault();
-      if (!game || game.over || game.paused || game.transition || game.deploying) return;
+      if (!game || game.over || game.paused || game.transition || game.deploying || game.removing) return;
       const padIndex = hitTestPad(event.clientX, event.clientY);
       if (padIndex >= 0) openDeployment(padIndex);
     });
 
     ui.stage.addEventListener("pointermove", (event) => {
-      if (!game || game.lane !== "blue" || game.over || game.paused || game.transition || game.deploying) {
+      if (!game || game.lane !== "blue" || game.over || game.paused || game.transition || game.deploying || game.removing) {
         game.hoverPad = null;
         ui.stage.style.cursor = "default";
         return;
@@ -2264,7 +2575,7 @@
     // Touch devices have no right-click: tapping a node opens deployment.
     ui.stage.addEventListener("pointerdown", (event) => {
       if (event.pointerType === "mouse") return;
-      if (!game || game.over || game.paused || game.transition || game.deploying) return;
+      if (!game || game.over || game.paused || game.transition || game.deploying || game.removing) return;
       const padIndex = hitTestPad(event.clientX, event.clientY);
       if (padIndex >= 0) {
         event.preventDefault();
@@ -2285,6 +2596,9 @@
     window.__crossward = {
       get state() {
         return game;
+      },
+      get config() {
+        return CONFIG;
       },
       advance(seconds) {
         if (!game) return;
@@ -2308,11 +2622,17 @@
         startTransition();
       },
       jump: jumpPlayer,
+      grapple: fireGrapple,
       deploy(padIndex = 0) {
         openDeployment(padIndex);
       },
       build: confirmBuild,
       closeDeploy: closeDeployment,
+      remove(padIndex = 0) {
+        openRemoval(padIndex);
+      },
+      confirmRemove: confirmRemoval,
+      closeRemove: closeRemoval,
       padScreen(padIndex = 0) {
         if (!game) return null;
         const pad = padCenter(padIndex);
@@ -2323,6 +2643,7 @@
         game.score = Math.max(0, Math.floor(value));
         updateHUD(true);
         if (game.deploying) updateDeployPanel();
+        if (game.removing) updateRemovePanel();
       },
       addSlime(lane = "red", side = "left", distance = 0.3) {
         if (!game) return;
