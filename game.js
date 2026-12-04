@@ -28,6 +28,8 @@
   const configBodyEl = document.getElementById("configBody");
   const configErrorEl = document.getElementById("configError");
   const configConfirmBtn = document.getElementById("configConfirm");
+  const tutorialOneEl = document.getElementById("tutorialOne");
+  const tutorialTwoEl = document.getElementById("tutorialTwo");
   const toolButtons = Array.from(document.querySelectorAll(".build-tool"));
 
   /* Constants */
@@ -55,7 +57,8 @@
   const GRAPPLE_MAX_SPEED = 24;
 
   const PORTAL_X = 15;
-  const PORTAL_PERIOD = 20;
+  const FIRST_WAVE_DELAY = 10;
+  const WAVE_INTERVAL = 30;
   const PORTAL_OPEN_TIME = 3.2;
   const PORTAL_VISIBLE_WIDTH = 1.16;
   const PORTAL_HEIGHT = 2.25;
@@ -71,8 +74,8 @@
   const TRIANGLE_WAVE_START = 7;
   const TRIANGLE_WAVE_MAX = 9;
 
-  const COST = { tower: 400, platform: 50, healer: 600 };
-  const BUILD_MS = { tower: 2000, platform: 1000, healer: 2000 };
+  const COST = { tower: 150, platform: 50, healer: 600, fireball: 400 };
+  const BUILD_MS = { tower: 2000, platform: 1000, healer: 2000, fireball: 2000 };
   const REFUND_RATE = 0.25;
   const TOWER_DAMAGE = 1;
   const TOWER_FIRE_INTERVAL = 1;
@@ -82,6 +85,17 @@
   const HEALER_H = 2;
   const HEAL_INTERVAL = 10;
   const HEAL_AMOUNT = 1;
+  const FIREBALL_TOWER_H = 1;
+  const FIREBALL_TOWER_W = 2;
+  const FIREBALL_SIZE = 0.5;
+  const FIREBALL_SPEED = 13;
+  const FIREBALL_INTERVAL = 3;
+  const FIREBALL_DAMAGE = 4;
+  const FIREBALL_BLAST_RADIUS = 1;
+  const BURN_WIDTH = 2;
+  const BURN_DURATION = 5;
+  const BURN_INTERVAL = 1;
+  const BURN_DAMAGE = 1;
 
   const COLORS = {
     ink: "#0b0b0b",
@@ -109,6 +123,7 @@
   let player;
   let lastTimestamp = 0;
   let debugEnabled = false;
+  let tutorialTimers = [];
 
   const keys = new Set();
   const mouse = { sx: 0, sy: 0, inside: false };
@@ -152,7 +167,7 @@
       points: START_POINTS,
       hp: MAX_HP,
       time: 0,
-      portalTimer: PORTAL_PERIOD,
+      portalTimer: FIRST_WAVE_DELAY,
       portalOpenT: 0,
       portalAmount: 0,
       spawnClock: 0,
@@ -160,6 +175,9 @@
       monsters: [],
       bolts: [],
       pathShots: [],
+      fireballs: [],
+      burns: [],
+      fireballShots: 0,
       particles: [],
       texts: [],
       buildings: [],
@@ -214,6 +232,46 @@
     syncWave(false);
     syncBuildAffordability();
     updateClock(true);
+    startTutorials();
+  }
+
+  function startTutorials() {
+    for (const timer of tutorialTimers) window.clearTimeout(timer);
+    tutorialTimers = [];
+    tutorialOneEl.hidden = true;
+    tutorialTwoEl.hidden = true;
+    tutorialOneEl.classList.remove("is-out");
+    tutorialTwoEl.classList.remove("is-out");
+
+    tutorialOneEl.hidden = false;
+    tutorialTimers.push(
+      window.setTimeout(() => {
+        tutorialOneEl.classList.add("is-out");
+        tutorialTimers.push(
+          window.setTimeout(() => {
+            tutorialOneEl.hidden = true;
+            tutorialTwoEl.hidden = false;
+            tutorialTimers.push(
+              window.setTimeout(() => {
+                tutorialTwoEl.classList.add("is-out");
+                tutorialTimers.push(
+                  window.setTimeout(() => {
+                    tutorialTwoEl.hidden = true;
+                  }, 460)
+                );
+              }, 5000)
+            );
+          }, 440)
+        );
+      }, 5000)
+    );
+  }
+
+  function hideTutorials() {
+    for (const timer of tutorialTimers) window.clearTimeout(timer);
+    tutorialTimers = [];
+    tutorialOneEl.hidden = true;
+    tutorialTwoEl.hidden = true;
   }
 
   function bindEvents() {
@@ -308,12 +366,19 @@
         selectTool("healer", true);
       } else if (event.code === "Digit4") {
         event.preventDefault();
+        selectTool("fireball", true);
+      } else if (event.code === "Digit5") {
+        event.preventDefault();
         selectTool("demolish", true);
+      } else if (event.code === "KeyE" && !event.repeat) {
+        event.preventDefault();
+        toggleGrapple();
       } else if (["KeyA", "ArrowLeft", "KeyD", "ArrowRight"].includes(event.code)) {
         event.preventDefault();
         keys.add(event.code);
-      } else if (event.code === "Space" && !event.repeat) {
+      } else if ((event.code === "Space" || event.code === "KeyW") && !event.repeat) {
         event.preventDefault();
+        if (event.code === "Space") releaseGrapple();
         tryJump();
       } else if (event.code === "KeyS" && !event.repeat) {
         event.preventDefault();
@@ -330,11 +395,8 @@
       keys.add(event.code);
     }
 
-    if (event.code === "KeyE" && !event.repeat) {
-      toggleGrapple();
-    }
-
-    if (event.code === "Space" && !event.repeat) {
+    if ((event.code === "Space" || event.code === "KeyW") && !event.repeat) {
+      if (event.code === "Space") releaseGrapple();
       tryJump();
     }
 
@@ -349,6 +411,13 @@
       player.grounded = false;
       player.onPlatform = null;
       player.dropTimer = 0;
+    }
+  }
+
+  function releaseGrapple() {
+    if (player.grapple) {
+      player.grapple = null;
+      player.grappleCd = 0.16;
     }
   }
 
@@ -376,7 +445,6 @@
     if (!game) return;
     game.build.active = true;
     keys.clear();
-    player.grapple = null;
     document.body.classList.add("is-building");
     buildBar.hidden = false;
     controlHint.hidden = true;
@@ -385,13 +453,14 @@
 
   function exitBuildMode() {
     game.build.active = false;
+    releaseGrapple();
     document.body.classList.remove("is-building");
     buildBar.hidden = true;
     controlHint.hidden = false;
   }
 
   function selectTool(tool, withSound) {
-    if (!["tower", "platform", "healer", "demolish"].includes(tool)) return;
+    if (!["tower", "platform", "healer", "fireball", "demolish"].includes(tool)) return;
     game.build.tool = tool;
     for (const button of toolButtons) {
       button.classList.toggle("is-active", button.dataset.tool === tool);
@@ -548,6 +617,9 @@
     updateMonsters(dt);
     updateTowers(dt);
     updatePathShots(dt);
+    updateFireballTowers(dt);
+    updateFireballs(dt);
+    updateBurns(dt);
     updateBolts(dt);
     updateHealers(dt);
     updateEffects(dt);
@@ -646,6 +718,17 @@
       updateGrappleTip(dt);
     }
 
+    if (p.grapple && p.grapple.mode === "hold") {
+      p.x = p.grapple.target.x;
+      p.y = p.grapple.target.y;
+      p.vx = 0;
+      p.vy = 0;
+      p.grounded = p.grapple.kind === "floor" || p.grapple.kind === "platform";
+      p.onPlatform = p.grapple.kind === "platform" ? p.grapple.platform : null;
+      p.bob += dt * 2;
+      return;
+    }
+
     const pulling = p.grapple && p.grapple.mode === "pull";
     const left = keys.has("KeyA") || keys.has("ArrowLeft");
     const right = keys.has("KeyD") || keys.has("ArrowRight");
@@ -658,20 +741,23 @@
       const dx = p.grapple.target.x - p.x;
       const dy = p.grapple.target.y - p.y;
       const distance = Math.hypot(dx, dy);
-      if (distance < 0.58) {
-        p.grapple = null;
-        p.grappleCd = 0.12;
-        p.vx *= 0.18;
-        p.vy *= 0.18;
-      } else {
-        p.vx += (dx / distance) * GRAPPLE_PULL_ACCEL * dt;
-        p.vy += (dy / distance) * GRAPPLE_PULL_ACCEL * dt;
-        p.vx += move * MOVE_SPEED * 1.8 * dt;
-        const speed = Math.hypot(p.vx, p.vy);
-        if (speed > GRAPPLE_MAX_SPEED) {
-          p.vx = (p.vx / speed) * GRAPPLE_MAX_SPEED;
-          p.vy = (p.vy / speed) * GRAPPLE_MAX_SPEED;
-        }
+      if (distance < 0.32) {
+        p.grapple.mode = "hold";
+        p.x = p.grapple.target.x;
+        p.y = p.grapple.target.y;
+        p.vx = 0;
+        p.vy = 0;
+        p.grounded = p.grapple.kind === "floor" || p.grapple.kind === "platform";
+        p.onPlatform = p.grapple.kind === "platform" ? p.grapple.platform : null;
+        return;
+      }
+      p.vx += (dx / distance) * GRAPPLE_PULL_ACCEL * dt;
+      p.vy += (dy / distance) * GRAPPLE_PULL_ACCEL * dt;
+      p.vx += move * MOVE_SPEED * 1.8 * dt;
+      const speed = Math.hypot(p.vx, p.vy);
+      if (speed > GRAPPLE_MAX_SPEED) {
+        p.vx = (p.vx / speed) * GRAPPLE_MAX_SPEED;
+        p.vy = (p.vy / speed) * GRAPPLE_MAX_SPEED;
       }
     }
 
@@ -743,10 +829,9 @@
   }
 
   function toggleGrapple() {
-    if (game.gameOver || game.build.active || game.config) return;
+    if (game.gameOver || game.config || !game.build.active) return;
     if (player.grapple) {
-      player.grapple = null;
-      player.grappleCd = 0.16;
+      releaseGrapple();
       return;
     }
     if (player.grappleCd > 0) return;
@@ -947,7 +1032,7 @@
     game.spawnPlan.sort((a, b) => a.at - b.at);
     game.spawnClock = 0;
     game.portalOpenT = Math.max(PORTAL_OPEN_TIME, lastAt + 0.8);
-    game.portalTimer = PORTAL_PERIOD;
+    game.portalTimer = WAVE_INTERVAL;
     syncWave(true);
     updateClock(true);
   }
@@ -1116,6 +1201,7 @@
     game.configQueue = [];
     keys.clear();
     player.grapple = null;
+    hideTutorials();
     finalWaveEl.textContent = `WAVE ${String(game.wave).padStart(2, "0")}`;
     finalPointsEl.textContent = String(Math.max(0, Math.floor(game.points)));
     gameOverEl.hidden = false;
@@ -1136,7 +1222,10 @@
         building.progress = 1;
         changed = true;
         spawnBuildCompleteParticles(building);
-        if ((building.type === "tower" || building.type === "healer") && !building.configured) {
+        if (
+          (building.type === "tower" || building.type === "healer" || building.type === "fireball") &&
+          !building.configured
+        ) {
           requestBuildingConfig(building);
         }
       }
@@ -1168,9 +1257,8 @@
   function openConfigDialog(building) {
     game.config = { buildingId: building.id, type: building.type };
     keys.clear();
-    player.grapple = null;
     configErrorEl.textContent = "";
-    const turretY = building.y + 1.04;
+    const centerY = building.y + 0.5;
     const towerX = formatNumber(building.x);
 
     if (building.type === "healer") {
@@ -1182,16 +1270,21 @@
         </div>
       `;
     } else {
-      configTitleEl.textContent = `箭塔 (${towerX}, ${formatNumber(turretY)})`;
+      const isFireball = building.type === "fireball";
+      const defaultEquation = isFireball
+        ? `y = ${formatNumber(centerY)} - ${formatNumber(centerY / 9)}*(x - ${towerX})^2`
+        : `y = ${formatNumber(centerY)}`;
+      configTitleEl.textContent = `${isFireball ? "火球炮塔" : "箭塔"} (${towerX}, ${formatNumber(centerY)})`;
       configBodyEl.innerHTML = `
         <div class="config-row">
-          <input id="configEquation" class="config-input" placeholder="y = ..." autocomplete="off" spellcheck="false" value="y = ${formatNumber(turretY)}">
+          <input id="configEquation" class="config-input" placeholder="y = ..." autocomplete="off" spellcheck="false" value="${defaultEquation}">
         </div>
         <div class="config-domain">
           <span>x</span>
           <input id="configSign" class="config-sign" maxlength="1" placeholder="&lt;" autocomplete="off" aria-label="定义域方向">
           <span class="config-x">${towerX}</span>
         </div>
+        <div class="config-footnote">${isFireball ? "仅限二次方程" : "仅限线性方程"}</div>
       `;
     }
 
@@ -1226,7 +1319,7 @@
     const signInput = document.getElementById("configSign");
     const rawEquation = equationInput ? equationInput.value : "";
     const sign = signInput ? signInput.value.trim().replace("＜", "<").replace("＞", ">") : "";
-    const turretY = building.y + 1.04;
+    const isFireball = building.type === "fireball";
 
     if (sign !== "<" && sign !== ">") {
       configErrorEl.textContent = "请输入 < 或 >";
@@ -1234,14 +1327,42 @@
     }
 
     try {
-      const equationFn = parseTowerEquation(rawEquation, building.x, turretY);
+      const parsed = parseEquationSource(rawEquation, building.type);
+      const degree = polynomialDegree(parsed.coefficients);
+      if (isFireball) {
+        if (degree !== 2) throw new Error("火球炮塔只能使用二次方程");
+      } else if (degree === null || degree > 1) {
+        throw new Error("基础箭塔只能使用线性方程");
+      }
+
+      const volume = defenseVolume(building);
+      const direction = sign === ">" ? 1 : -1;
+      const entry = findPathIntersection(parsed.fn, volume, direction);
+      if (!entry) {
+        throw new Error(isFireball ? "发射路径需途径火球炮塔" : "发射路径需途径基础箭塔");
+      }
+
+      let impactX = null;
+      if (isFireball) {
+        impactX = findGroundImpact(parsed.fn, entry.x, direction);
+        if (impactX === null || impactX < WORLD_LEFT || impactX > WORLD_RIGHT) {
+          throw new Error("火球路径需落在x轴上");
+        }
+      }
+
       building.equationSource = rawEquation.trim();
-      building.equationFn = equationFn;
-      building.direction = sign === ">" ? 1 : -1;
+      building.equationFn = parsed.fn;
+      building.direction = direction;
+      building.pathStartX = entry.x;
+      building.pathStartY = entry.y;
+      building.impactX = impactX;
       building.configured = true;
       building.cooldown = 0.25;
-      const dy = equationFn(building.x + building.direction * 0.1) - turretY;
-      building.angle = Math.atan2(dy, building.direction * 0.1);
+      const sampleX = entry.x + direction * 0.1;
+      const sampleY = parsed.fn(sampleX);
+      building.angle = Number.isFinite(sampleY)
+        ? Math.atan2(sampleY - entry.y, direction * 0.1)
+        : (direction > 0 ? 0 : Math.PI);
       closeConfigDialog();
     } catch (error) {
       configErrorEl.textContent = error && error.message ? error.message : "方程式无法识别";
@@ -1260,7 +1381,53 @@
     return Number(value.toFixed(2)).toString();
   }
 
-  function parseTowerEquation(source, towerX, towerY) {
+  function defenseVolume(building) {
+    const halfWidth = building.type === "fireball" ? FIREBALL_TOWER_W / 2 : 0.5;
+    return {
+      left: building.x - halfWidth,
+      right: building.x + halfWidth,
+      bottom: building.y,
+      top: building.y + 1,
+    };
+  }
+
+  function findPathIntersection(fn, volume, direction) {
+    let best = null;
+    const samples = 240;
+    for (let i = 0; i <= samples; i += 1) {
+      const x = volume.left + ((volume.right - volume.left) * i) / samples;
+      const y = fn(x);
+      if (!Number.isFinite(y) || y < volume.bottom - 0.015 || y > volume.top + 0.015) continue;
+      if (!best || (direction > 0 ? x > best.x : x < best.x)) {
+        best = { x, y };
+      }
+    }
+    return best;
+  }
+
+  function findGroundImpact(fn, startX, direction) {
+    const step = 0.035;
+    let previousX = startX;
+    let previousY = fn(startX);
+    if (!Number.isFinite(previousY)) return null;
+    if (previousY <= 0) return startX;
+
+    const limit = direction > 0 ? WORLD_RIGHT : WORLD_LEFT;
+    for (let x = startX + direction * step; direction > 0 ? x <= limit : x >= limit; x += direction * step) {
+      const y = fn(x);
+      if (!Number.isFinite(y)) return null;
+      if (y <= 0) {
+        const span = y - previousY;
+        if (Math.abs(span) < 1e-9) return x;
+        return previousX + (x - previousX) * (previousY / (previousY - y));
+      }
+      previousX = x;
+      previousY = y;
+    }
+    return null;
+  }
+
+  function parseEquationSource(source, type) {
     let raw = String(source || "")
       .replace(/＝/g, "=")
       .replace(/[−–—]/g, "-")
@@ -1269,8 +1436,9 @@
       .replace(/π/g, "pi")
       .trim();
 
+    const verticalMessage = type === "tower" ? "基础箭塔无法垂直打击" : "火球炮塔无法垂直打击";
     if (!raw) throw new Error("方程式无法识别");
-    if (/^x\s*=/i.test(raw)) throw new Error("基础箭塔无法垂直打击");
+    if (/^x\s*=/i.test(raw)) throw new Error(verticalMessage);
 
     let expression = raw;
     const equalsIndex = raw.indexOf("=");
@@ -1278,19 +1446,79 @@
       if (raw.indexOf("=", equalsIndex + 1) >= 0) throw new Error("方程式无法识别");
       const left = raw.slice(0, equalsIndex).trim().toLowerCase();
       const right = raw.slice(equalsIndex + 1).trim();
-      if (left === "x") throw new Error("基础箭塔无法垂直打击");
+      if (left === "x") throw new Error(verticalMessage);
       if (left !== "y") throw new Error("方程式无法识别");
       expression = right;
     }
     if (!expression) throw new Error("方程式无法识别");
 
     const ast = parseMathExpression(expression);
-    const fn = (x) => evalMath(ast, x);
-    const pathY = fn(towerX);
-    if (!Number.isFinite(pathY) || Math.abs(pathY - towerY) > 0.14) {
-      throw new Error("发射路径需途径基础箭塔");
+    return {
+      fn: (x) => evalMath(ast, x),
+      coefficients: polynomialCoefficients(ast),
+    };
+  }
+
+  function polynomialDegree(coefficients) {
+    if (!coefficients) return null;
+    for (let degree = coefficients.length - 1; degree >= 0; degree -= 1) {
+      if (Math.abs(coefficients[degree]) > 1e-9) return degree;
     }
-    return fn;
+    return 0;
+  }
+
+  function polynomialCoefficients(node) {
+    if (!node) return null;
+    if (node.type === "number") return [node.value];
+    if (node.type === "variable") return [0, 1];
+    if (node.type === "negate") {
+      const values = polynomialCoefficients(node.value);
+      return values ? values.map((value) => -value) : null;
+    }
+    if (node.type === "function") return null;
+
+    const left = polynomialCoefficients(node.left);
+    const right = polynomialCoefficients(node.right);
+    if (!left || !right) return null;
+
+    if (node.op === "+" || node.op === "-") {
+      const length = Math.max(left.length, right.length);
+      const result = new Array(length).fill(0);
+      for (let i = 0; i < left.length; i += 1) result[i] += left[i];
+      for (let i = 0; i < right.length; i += 1) result[i] += node.op === "-" ? -right[i] : right[i];
+      return result;
+    }
+
+    if (node.op === "*") {
+      if (left.length + right.length - 1 > 8) return null;
+      const result = new Array(left.length + right.length - 1).fill(0);
+      for (let i = 0; i < left.length; i += 1) {
+        for (let j = 0; j < right.length; j += 1) result[i + j] += left[i] * right[j];
+      }
+      return result;
+    }
+
+    if (node.op === "/") {
+      if (right.length > 1 || Math.abs(right[0]) < 1e-9) return null;
+      return left.map((value) => value / right[0]);
+    }
+
+    if (node.op === "^") {
+      if (right.length !== 1) return null;
+      const exponent = right[0];
+      if (!Number.isInteger(exponent) || exponent < 0 || exponent > 6) return null;
+      let result = [1];
+      for (let i = 0; i < exponent; i += 1) {
+        const product = new Array(result.length + left.length - 1).fill(0);
+        for (let a = 0; a < result.length; a += 1) {
+          for (let b = 0; b < left.length; b += 1) product[a + b] += result[a] * left[b];
+        }
+        result = product;
+      }
+      return result;
+    }
+
+    return null;
   }
 
   function parseMathExpression(source) {
@@ -1342,26 +1570,26 @@
         consume();
         return { type: "negate", value: parseUnary() };
       }
-      return parsePrimary();
+      return parsePower();
     }
 
     function parsePower() {
-      const base = parseUnary();
+      const base = parsePrimary();
       if (isOp("^")) {
         consume();
-        return { type: "binary", op: "^", left: base, right: parsePower() };
+        return { type: "binary", op: "^", left: base, right: parseUnary() };
       }
       return base;
     }
 
     function parseTerm() {
-      let left = parsePower();
+      let left = parseUnary();
       while (true) {
         if (isOp("*") || isOp("/")) {
           const op = consume().value;
-          left = { type: "binary", op, left, right: parsePower() };
+          left = { type: "binary", op, left, right: parseUnary() };
         } else if (startsPrimary(peek())) {
-          left = { type: "binary", op: "*", left, right: parsePower() };
+          left = { type: "binary", op: "*", left, right: parseUnary() };
         } else {
           break;
         }
@@ -1475,10 +1703,11 @@
       if (building.type !== "tower" || !building.built || !building.configured) continue;
       building.recoil = Math.max(0, (building.recoil || 0) - dt * 8);
       building.cooldown = (building.cooldown || 0) - dt;
-      const turretY = building.y + 1.04;
-      const nextY = building.equationFn(building.x + building.direction * 0.1);
+      const startX = building.pathStartX ?? building.x;
+      const startY = building.pathStartY ?? building.y + 0.5;
+      const nextY = building.equationFn(startX + building.direction * 0.1);
       if (Number.isFinite(nextY)) {
-        building.angle = Math.atan2(nextY - turretY, building.direction * 0.1);
+        building.angle = Math.atan2(nextY - startY, building.direction * 0.1);
       }
 
       if (building.cooldown <= 0 && pathHasTarget(building)) {
@@ -1490,12 +1719,12 @@
   }
 
   function pathHasTarget(building) {
-    const turretY = building.y + 1.04;
+    const startX = building.pathStartX ?? building.x;
     const direction = building.direction;
     for (const monster of game.monsters) {
       if (monster.dead) continue;
-      const dx = monster.x - building.x;
-      if (dx * direction <= 0.1) continue;
+      const dx = monster.x - startX;
+      if (dx * direction <= 0) continue;
       if (Math.abs(dx) > WORLD_RIGHT - WORLD_LEFT) continue;
       const pathY = building.equationFn(monster.x);
       if (!Number.isFinite(pathY) || pathY < 0 || pathY > WORLD_TOP) continue;
@@ -1506,24 +1735,25 @@
   }
 
   function firePathShot(building) {
-    const turretY = building.y + 1.04;
+    const startX = building.pathStartX ?? building.x;
+    const startY = building.pathStartY ?? building.y + 0.5;
     const direction = building.direction;
     game.pathShots.push({
-      x: building.x,
-      y: turretY,
-      prevX: building.x,
-      prevY: turretY,
+      x: startX,
+      y: startY,
+      prevX: startX,
+      prevY: startY,
       direction,
       equationFn: building.equationFn,
       life: PATH_SHOT_LIFE,
       damage: TOWER_DAMAGE,
       sourceId: building.id,
     });
-    const nextY = building.equationFn(building.x + direction * 0.1);
+    const nextY = building.equationFn(startX + direction * 0.1);
     const angle = Number.isFinite(nextY)
-      ? Math.atan2(nextY - turretY, direction * 0.1)
+      ? Math.atan2(nextY - startY, direction * 0.1)
       : (direction > 0 ? 0 : Math.PI);
-    spawnMuzzleParticles(building.x, turretY, { x: Math.cos(angle), y: Math.sin(angle) }, true);
+    spawnMuzzleParticles(startX, startY, { x: Math.cos(angle), y: Math.sin(angle) }, true);
   }
 
   function updatePathShots(dt) {
@@ -1602,6 +1832,131 @@
         }
       }
     }
+  }
+
+  function updateFireballTowers(dt) {
+    for (const building of game.buildings) {
+      if (building.type !== "fireball" || !building.built || !building.configured) continue;
+      building.recoil = Math.max(0, (building.recoil || 0) - dt * 6);
+      building.cooldown = (building.cooldown || 0) - dt;
+      const startX = building.pathStartX ?? building.x;
+      const startY = building.pathStartY ?? building.y + 0.5;
+      const nextY = building.equationFn(startX + building.direction * 0.1);
+      if (Number.isFinite(nextY)) {
+        building.angle = Math.atan2(nextY - startY, building.direction * 0.1);
+      }
+      if (building.cooldown <= 0 && fireballHasTarget(building)) {
+        fireFireball(building);
+        building.cooldown = FIREBALL_INTERVAL;
+        building.recoil = 1;
+      }
+    }
+  }
+
+  function fireballHasTarget(building) {
+    if (building.impactX === null) return false;
+    for (const monster of game.monsters) {
+      if (monster.dead || monster.y <= 0) continue;
+      if (Math.abs(monster.x - building.impactX) <= BURN_WIDTH / 2 + 0.35) return true;
+    }
+    return false;
+  }
+
+  function fireFireball(building) {
+    const startX = building.pathStartX ?? building.x;
+    const startY = building.pathStartY ?? building.y + 0.5;
+    game.fireballShots += 1;
+    game.fireballs.push({
+      x: startX,
+      y: startY,
+      prevX: startX,
+      prevY: startY,
+      direction: building.direction,
+      equationFn: building.equationFn,
+      life: 5,
+      sourceId: building.id,
+    });
+    const angle = building.angle || 0;
+    spawnMuzzleParticles(startX, startY, { x: Math.cos(angle), y: Math.sin(angle) }, true);
+  }
+
+  function updateFireballs(dt) {
+    for (const fireball of game.fireballs) {
+      fireball.life -= dt;
+      if (fireball.life <= 0) {
+        fireball.dead = true;
+        continue;
+      }
+
+      const oldX = fireball.x;
+      const oldY = fireball.y;
+      const nextX = oldX + fireball.direction * FIREBALL_SPEED * dt;
+      const nextY = fireball.equationFn(nextX);
+
+      if (!Number.isFinite(nextY)) {
+        fireball.dead = true;
+        continue;
+      }
+
+      if (nextY <= 0) {
+        const span = oldY - nextY;
+        const impactX = span > 1e-9 ? oldX + (nextX - oldX) * (oldY / span) : oldX;
+        explodeFireball(impactX);
+        fireball.dead = true;
+        continue;
+      }
+
+      if (nextX < WORLD_LEFT || nextX > WORLD_RIGHT || nextY > WORLD_TOP + 2) {
+        fireball.dead = true;
+        continue;
+      }
+
+      fireball.prevX = oldX;
+      fireball.prevY = oldY;
+      fireball.x = nextX;
+      fireball.y = nextY;
+    }
+
+    game.fireballs = game.fireballs.filter((fireball) => !fireball.dead);
+  }
+
+  function explodeFireball(impactX) {
+    game.burns.push({
+      x: impactX,
+      life: BURN_DURATION,
+      tick: BURN_INTERVAL,
+      age: 0,
+    });
+
+    for (const monster of game.monsters) {
+      if (monster.dead || monster.y <= 0) continue;
+      const distance = Math.hypot(monster.x - impactX, monster.y);
+      if (distance <= FIREBALL_BLAST_RADIUS + monster.collisionR * 0.35) {
+        damageMonster(monster, FIREBALL_DAMAGE, 0, 1);
+      }
+    }
+
+    spawnFireballBurst(impactX);
+    spawnGroundHitParticles(impactX);
+  }
+
+  function updateBurns(dt) {
+    for (const burn of game.burns) {
+      burn.life -= dt;
+      burn.age += dt;
+      burn.tick -= dt;
+
+      while (burn.tick <= 0) {
+        burn.tick += BURN_INTERVAL;
+        for (const monster of game.monsters) {
+          if (monster.dead || monster.y <= 0) continue;
+          if (monster.x < burn.x - BURN_WIDTH / 2 || monster.x > burn.x + BURN_WIDTH / 2) continue;
+          damageMonster(monster, BURN_DAMAGE, 0, 1);
+        }
+      }
+    }
+
+    game.burns = game.burns.filter((burn) => burn.life > 0);
   }
 
   function updateBolts(dt) {
@@ -1779,6 +2134,14 @@
         top: building.y + HEALER_H,
       };
     }
+    if (building.type === "fireball") {
+      return {
+        left: building.x - FIREBALL_TOWER_W / 2,
+        right: building.x + FIREBALL_TOWER_W / 2,
+        bottom: building.y,
+        top: building.y + FIREBALL_TOWER_H,
+      };
+    }
     return { left: building.x - 0.5, right: building.x + 0.5, bottom: building.y, top: building.y + 1.3 };
   }
 
@@ -1877,6 +2240,37 @@
     return { ok: true, reason: "" };
   }
 
+  function validateFireball(x, support) {
+    if (!support) return { ok: false, reason: "support" };
+    if (game.points < COST.fireball) return { ok: false, reason: "points" };
+    if (x - FIREBALL_TOWER_W / 2 < WORLD_LEFT || x + FIREBALL_TOWER_W / 2 > WORLD_RIGHT) {
+      return { ok: false, reason: "bounds" };
+    }
+    if (support.y + FIREBALL_TOWER_H > WORLD_TOP - 0.2) return { ok: false, reason: "height" };
+    if (Math.abs(Math.abs(x) - PORTAL_X) < 1.35 && support.y < 2.5) {
+      return { ok: false, reason: "portal" };
+    }
+
+    const bounds = {
+      left: x - FIREBALL_TOWER_W / 2,
+      right: x + FIREBALL_TOWER_W / 2,
+      bottom: support.y,
+      top: support.y + FIREBALL_TOWER_H,
+    };
+    for (const building of game.buildings) {
+      if (rectsOverlap(bounds, buildingBounds(building))) return { ok: false, reason: "occupied" };
+    }
+
+    if (
+      Math.abs(player.x - x) < FIREBALL_TOWER_W / 2 + PLAYER_HW &&
+      player.y + PLAYER_HH + 0.05 > support.y &&
+      player.y - PLAYER_HH - 0.05 < support.y + FIREBALL_TOWER_H
+    ) {
+      return { ok: false, reason: "player" };
+    }
+    return { ok: true, reason: "" };
+  }
+
   function getBuildPreview() {
     if (!game.build.active || !mouse.inside || game.gameOver) return null;
     const point = mouseWorld();
@@ -1904,6 +2298,18 @@
     const support = findSupport(x, point.y, tool === "healer" ? 2.15 : 1.32);
     if (tool === "healer") {
       const check = validateHealer(x, support);
+      return {
+        tool,
+        x,
+        y: support ? support.y : Math.round(point.y * 2) / 2,
+        support,
+        valid: check.ok,
+        reason: check.reason,
+      };
+    }
+
+    if (tool === "fireball") {
+      const check = validateFireball(x, support);
       return {
         tool,
         x,
@@ -1980,6 +2386,35 @@
       return;
     }
 
+    if (tool === "fireball") {
+      const check = validateFireball(x, support);
+      if (!check.ok) return;
+      spendPoints(COST.fireball);
+      game.buildings.push({
+        id: game.nextBuildingId++,
+        type: "fireball",
+        x,
+        y: support.y,
+        cost: COST.fireball,
+        built: false,
+        progress: 0,
+        startedAt: performance.now(),
+        supportId: support.platform ? support.platform.id : null,
+        configured: false,
+        equationSource: null,
+        equationFn: null,
+        direction: 1,
+        pathStartX: null,
+        pathStartY: null,
+        impactX: null,
+        cooldown: 0.5,
+        angle: 0,
+        recoil: 0,
+      });
+      spawnBuildStartParticles(x, support.y);
+      return;
+    }
+
     const check = validateTower(x, support);
     if (!check.ok) return;
     spendPoints(COST.tower);
@@ -1997,6 +2432,8 @@
       equationSource: null,
       equationFn: null,
       direction: 1,
+      pathStartX: null,
+      pathStartY: null,
       cooldown: 0.25,
       angle: -0.12,
       recoil: 0,
@@ -2022,6 +2459,14 @@
           Math.abs(x - building.x) <= HEALER_W / 2 &&
           y >= building.y &&
           y <= building.y + HEALER_H
+        ) {
+          return building;
+        }
+      } else if (building.type === "fireball") {
+        if (
+          Math.abs(x - building.x) <= FIREBALL_TOWER_W / 2 &&
+          y >= building.y &&
+          y <= building.y + FIREBALL_TOWER_H
         ) {
           return building;
         }
@@ -2171,6 +2616,26 @@
     }
   }
 
+  function spawnFireballBurst(x) {
+    for (let i = 0; i < 12; i += 1) {
+      const angle = Math.random() * Math.PI;
+      const speed = 1.4 + Math.random() * 3.2;
+      addParticle({
+        x: x + (Math.random() - 0.5) * 0.35,
+        y: 0.08,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed + 1.2,
+        life: 0.25 + Math.random() * 0.34,
+        maxLife: 0.59,
+        size: 0.025 + Math.random() * 0.04,
+        gravity: -13,
+        type: Math.random() > 0.45 ? "square" : "dot",
+        rot: Math.random() * Math.PI,
+        vr: (Math.random() - 0.5) * 9,
+      });
+    }
+  }
+
   function spawnHealParticles(x, y) {
     for (let i = 0; i < 6; i += 1) {
       addParticle({
@@ -2279,9 +2744,12 @@
     drawHealers();
     drawTowerPaths();
     drawTowers();
+    drawFireballTowers();
+    drawBurns();
     drawMonsters();
     drawBolts();
     drawPathShots();
+    drawFireballs();
     drawGrapple();
     drawPlayer();
     drawParticles();
@@ -2586,15 +3054,22 @@
 
   function drawTowerPaths() {
     for (const building of game.buildings) {
-      if (building.type !== "tower" || !building.built || !building.configured) continue;
+      if (
+        (building.type !== "tower" && building.type !== "fireball") ||
+        !building.built ||
+        !building.configured
+      ) {
+        continue;
+      }
       ctx.save();
-      ctx.strokeStyle = "rgba(11,11,11,0.16)";
-      ctx.lineWidth = px(1);
+      ctx.strokeStyle = building.type === "fireball" ? "rgba(11,11,11,0.13)" : "rgba(11,11,11,0.16)";
+      ctx.lineWidth = px(building.type === "fireball" ? 1.2 : 1);
       ctx.setLineDash([px(2), px(4)]);
       ctx.beginPath();
       let started = false;
-      for (let i = 0; i <= 260; i += 1) {
-        const x = building.x + building.direction * i * 0.16;
+      const startX = building.pathStartX ?? building.x;
+      for (let i = 0; i <= 300; i += 1) {
+        const x = startX + building.direction * i * 0.16;
         if (x < WORLD_LEFT || x > WORLD_RIGHT) break;
         const y = building.equationFn(x);
         if (!Number.isFinite(y) || y < 0 || y > WORLD_TOP + 1) break;
@@ -2620,6 +3095,97 @@
       }
       drawTower(building, 1);
     }
+  }
+
+  function drawFireballTowers() {
+    for (const building of game.buildings) {
+      if (building.type !== "fireball") continue;
+      if (!building.built) {
+        drawConstructionFireball(building);
+        continue;
+      }
+      drawFireballTurret(building);
+    }
+  }
+
+  function drawFireballTurret(building) {
+    const x = building.x;
+    const base = building.y;
+    const width = FIREBALL_TOWER_W;
+    ctx.save();
+
+    ctx.strokeStyle = "rgba(11,11,11,0.25)";
+    ctx.lineWidth = px(1);
+    ctx.beginPath();
+    ctx.moveTo(x - width / 2, base + 0.04);
+    ctx.lineTo(x + width / 2, base + 0.04);
+    ctx.stroke();
+
+    ctx.fillStyle = COLORS.white;
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = px(1.8);
+    ctx.beginPath();
+    ctx.rect(x - 0.82, base + 0.1, 1.64, 0.34);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.rect(x - 0.56, base + 0.44, 1.12, 0.3);
+    ctx.fill();
+    ctx.stroke();
+
+    const headY = base + 0.64;
+    ctx.beginPath();
+    ctx.arc(x, headY, 0.3, 0, Math.PI * 2);
+    ctx.fillStyle = COLORS.ink;
+    ctx.fill();
+
+    ctx.save();
+    ctx.translate(x, headY);
+    ctx.rotate(building.angle || 0);
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = px(2.1);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0.56, 0);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0.56, 0, 0.09, 0, Math.PI * 2);
+    ctx.fillStyle = COLORS.ink;
+    ctx.fill();
+    ctx.restore();
+
+    ctx.strokeStyle = "rgba(11,11,11,0.3)";
+    ctx.lineWidth = px(1);
+    ctx.beginPath();
+    ctx.moveTo(x - 0.58, base + 0.2);
+    ctx.lineTo(x + 0.58, base + 0.2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawConstructionFireball(building) {
+    const x = building.x;
+    const base = building.y;
+    ctx.save();
+    ctx.fillStyle = "rgba(255,255,255,0.42)";
+    ctx.strokeStyle = "rgba(11,11,11,0.45)";
+    ctx.lineWidth = px(1);
+    ctx.setLineDash([px(3), px(3)]);
+    ctx.beginPath();
+    ctx.rect(x - FIREBALL_TOWER_W / 2, base, FIREBALL_TOWER_W, FIREBALL_TOWER_H);
+    ctx.fill();
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = "rgba(11,11,11,0.3)";
+    ctx.beginPath();
+    ctx.moveTo(x - 0.7, base + 0.15);
+    ctx.lineTo(x + 0.7, base + 0.85);
+    ctx.moveTo(x + 0.7, base + 0.15);
+    ctx.lineTo(x - 0.7, base + 0.85);
+    ctx.stroke();
+    drawProgressBar(x, base + 1.18, building.progress);
+    ctx.restore();
   }
 
   function drawTower(building, alpha) {
@@ -2824,6 +3390,55 @@
         ctx.stroke();
       }
       ctx.restore();
+    }
+  }
+
+  function drawBurns() {
+    for (const burn of game.burns) {
+      const alpha = clamp(burn.life / BURN_DURATION, 0.2, 1);
+      const left = burn.x - BURN_WIDTH / 2;
+      const right = burn.x + BURN_WIDTH / 2;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = px(1.4);
+      ctx.beginPath();
+      ctx.moveTo(left, 0.02);
+      ctx.lineTo(right, 0.02);
+      ctx.moveTo(burn.x, 0.02);
+      ctx.lineTo(burn.x, 0.14);
+      ctx.stroke();
+
+      ctx.fillStyle = COLORS.ink;
+      for (let i = 0; i < 8; i += 1) {
+        const x = left + 0.14 + (i * (BURN_WIDTH - 0.28)) / 7;
+        const flicker = 0.5 + 0.5 * Math.sin(burn.age * 16 + i * 1.7);
+        const height = 0.09 + flicker * 0.18;
+        ctx.beginPath();
+        ctx.moveTo(x - 0.055, 0.03);
+        ctx.quadraticCurveTo(x - 0.025, height * 0.55, x, height);
+        ctx.quadraticCurveTo(x + 0.035, height * 0.5, x + 0.055, 0.03);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawFireballs() {
+    ctx.fillStyle = COLORS.ink;
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineCap = "round";
+    for (const fireball of game.fireballs) {
+      if (fireball.dead) continue;
+      ctx.lineWidth = px(2.4);
+      ctx.beginPath();
+      ctx.moveTo(fireball.prevX, fireball.prevY);
+      ctx.lineTo(fireball.x, fireball.y);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(fireball.x, fireball.y, FIREBALL_SIZE / 2, 0, Math.PI * 2);
+      ctx.fill();
     }
   }
 
@@ -3040,6 +3655,27 @@
         ctx.lineTo(preview.x + 0.42, base + 1.11);
         ctx.stroke();
       }
+    } else if (preview.tool === "fireball") {
+      const base = preview.y;
+      if (preview.support) {
+        ctx.strokeStyle = color;
+        ctx.fillStyle = "rgba(255,255,255,0.4)";
+        ctx.lineWidth = px(1.2);
+        ctx.setLineDash([px(4), px(3)]);
+        ctx.beginPath();
+        ctx.rect(
+          preview.x - FIREBALL_TOWER_W / 2,
+          base,
+          FIREBALL_TOWER_W,
+          FIREBALL_TOWER_H
+        );
+        ctx.fill();
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(preview.x, base + 0.58, 0.32, 0, Math.PI * 2);
+        ctx.stroke();
+      }
     } else {
       const base = preview.y;
       if (preview.support) {
@@ -3088,6 +3724,13 @@
       ctx.strokeRect(building.x - 0.52, building.y - 0.18, 1.04, 0.25);
     } else if (building.type === "healer") {
       ctx.strokeRect(building.x - HEALER_W / 2, building.y, HEALER_W, HEALER_H);
+    } else if (building.type === "fireball") {
+      ctx.strokeRect(
+        building.x - FIREBALL_TOWER_W / 2,
+        building.y,
+        FIREBALL_TOWER_W,
+        FIREBALL_TOWER_H
+      );
     } else {
       ctx.strokeRect(building.x - 0.48, building.y, 0.96, 1.25);
     }
@@ -3207,9 +3850,16 @@
             healTimer: b.healTimer,
             equationSource: b.equationSource,
             direction: b.direction,
+            pathStartX: b.pathStartX,
+            pathStartY: b.pathStartY,
+            impactX: b.impactX,
           })),
           bolts: game.bolts.length,
           pathShots: game.pathShots.length,
+          fireballs: game.fireballs.length,
+          fireballShots: game.fireballShots,
+          burns: game.burns.map((burn) => ({ x: burn.x, life: burn.life })),
+
           portalTimer: game.portalTimer,
           portalOpenT: game.portalOpenT,
           portalAmount: game.portalAmount,
@@ -3264,6 +3914,13 @@
       setHealerTimers(seconds) {
         for (const building of game.buildings) {
           if (building.type === "healer") building.healTimer = seconds;
+        }
+      },
+      setCooldowns(seconds) {
+        for (const building of game.buildings) {
+          if (building.type === "tower" || building.type === "fireball") {
+            building.cooldown = seconds;
+          }
         }
       },
       damagePlayer(amount) {

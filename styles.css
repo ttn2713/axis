@@ -251,6 +251,57 @@ body.is-building .control-hint {
   display: none;
 }
 
+/* ---------- Center tutorial ---------- */
+
+.tutorial {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  min-width: 190px;
+  padding: 18px 22px;
+  border: 1px solid #e2ded5;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 8px 28px rgba(31, 27, 18, 0.06);
+  transform: translate(-50%, -50%);
+  opacity: 1;
+  pointer-events: none;
+  transition: opacity 420ms ease;
+}
+
+.tutorial.is-out {
+  opacity: 0;
+}
+
+.tutorial-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #1a1a18;
+  font-family: var(--sans);
+  font-size: 12px;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.tutorial-keys {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.tutorial kbd {
+  min-width: 24px;
+  height: 24px;
+  padding: 0 5px;
+  border-color: #bbb6aa;
+  color: #1a1a18;
+  font-size: 10px;
+}
+
 /* ---------- Build bar ---------- */
 
 .build-bar {
@@ -691,6 +742,22 @@ body.is-building .control-hint {
     height: 13px;
     min-width: 13px;
     font-size: 7px;
+  }
+
+  .tutorial {
+    gap: 10px;
+    min-width: 160px;
+    padding: 14px 16px;
+  }
+
+  .tutorial-line {
+    font-size: 10px;
+  }
+
+  .tutorial kbd {
+    min-width: 20px;
+    height: 20px;
+    font-size: 9px;
   }
 
   .build-bar {

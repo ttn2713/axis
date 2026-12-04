@@ -26,7 +26,7 @@
         <div class="wave-block">
           <span class="wave-label">WAVE</span>
           <b id="waveValue" class="wave-value">00</b>
-          <span id="waveClock" class="wave-clock">00:20</span>
+          <span id="waveClock" class="wave-clock">00:10</span>
         </div>
       </div>
 
@@ -45,10 +45,31 @@
     <div id="controlHint" class="control-hint" aria-label="操控方式">
       <span><kbd>A</kbd><kbd>D</kbd> 移动</span>
       <span><kbd>SPACE</kbd> 跳跃</span>
-      <span><kbd>E</kbd> 勾爪</span>
       <span><kbd>S</kbd> 下平台</span>
       <span>鼠标 瞄准</span>
       <span>右键 建造</span>
+    </div>
+
+    <div id="tutorialOne" class="tutorial" aria-live="polite" hidden>
+      <div class="tutorial-line">
+        <span class="tutorial-keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span>
+        <span>操控</span>
+      </div>
+      <div class="tutorial-line">
+        <kbd>SPACE</kbd>
+        <span>跳跃</span>
+      </div>
+    </div>
+
+    <div id="tutorialTwo" class="tutorial" aria-live="polite" hidden>
+      <div class="tutorial-line">
+        <span>右键</span>
+        <span>任意位置 建造</span>
+      </div>
+      <div class="tutorial-line">
+        <kbd>E</kbd>
+        <span>建造模式 勾爪</span>
+      </div>
     </div>
 
     <div id="buildBar" class="build-bar" role="toolbar" aria-label="建造" hidden>
@@ -60,7 +81,7 @@
             <path d="M14 2v7M8.5 8.5h11" fill="none" stroke="currentColor" stroke-width="1.4"/>
           </svg>
         </span>
-        <span class="tool-copy"><b>箭塔</b><small>400</small></span>
+        <span class="tool-copy"><b>箭塔</b><small>150</small></span>
         <kbd>1</kbd>
       </button>
       <button class="build-tool" type="button" data-tool="platform">
@@ -83,6 +104,17 @@
         <span class="tool-copy"><b>治疗仪</b><small>600</small></span>
         <kbd>3</kbd>
       </button>
+      <button class="build-tool" type="button" data-tool="fireball">
+        <span class="tool-glyph" aria-hidden="true">
+          <svg viewBox="0 0 28 28">
+            <rect x="3" y="16" width="22" height="7" fill="none" stroke="currentColor" stroke-width="1.4"/>
+            <circle cx="14" cy="11" r="4.6" fill="currentColor"/>
+            <path d="M8 21h12M14 6.4V3" fill="none" stroke="currentColor" stroke-width="1.2"/>
+          </svg>
+        </span>
+        <span class="tool-copy"><b>火球塔</b><small>400</small></span>
+        <kbd>4</kbd>
+      </button>
       <button class="build-tool" type="button" data-tool="demolish">
         <span class="tool-glyph" aria-hidden="true">
           <svg viewBox="0 0 28 28">
@@ -91,10 +123,10 @@
           </svg>
         </span>
         <span class="tool-copy"><b>拆除</b><small>+25%</small></span>
-        <kbd>4</kbd>
+        <kbd>5</kbd>
       </button>
       <div class="build-help" aria-hidden="true">
-        <span>A/D 移动</span>
+        <span>A/D 移动 · E 勾爪</span>
         <span>左键放置</span>
         <span>右键 / ESC 退出</span>
       </div>
