@@ -23,24 +23,13 @@ body {
 
 body {
   min-height: 100dvh;
-  display: grid;
-  place-items: center;
+  display: block;
   overflow: hidden;
-  background: var(--paper);
+  background: var(--board);
   color: var(--ink);
   font-family: var(--mono);
   -webkit-font-smoothing: antialiased;
   user-select: none;
-}
-
-body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  background-image: radial-gradient(rgba(23, 21, 17, 0.18) 0.55px, transparent 0.55px);
-  background-size: 16px 16px;
-  opacity: 0.28;
 }
 
 [hidden] {
@@ -52,13 +41,13 @@ button {
 }
 
 .stage {
-  position: relative;
-  width: min(calc(100vw - 36px), calc(100dvh - 36px), 1180px);
-  height: min(calc(100vw - 36px), calc(100dvh - 36px), 1180px);
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
   overflow: hidden;
   background: var(--board);
-  border: 1px solid var(--line);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.9), 0 28px 70px rgba(51, 44, 28, 0.08);
+  border: 0;
   isolation: isolate;
 }
 
@@ -390,6 +379,156 @@ body.is-building .control-hint {
   white-space: nowrap;
 }
 
+/* ---------- Building configuration ---------- */
+
+.config-dialog {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  background: rgba(250, 249, 245, 0.78);
+  backdrop-filter: blur(3px);
+  animation: fade-in 160ms ease-out;
+}
+
+.config-card {
+  width: min(92vw, 440px);
+  padding: 22px 24px 20px;
+  background: #fff;
+  border: 1px solid #131311;
+  box-shadow: 0 10px 34px rgba(31, 27, 18, 0.12);
+}
+
+.config-title {
+  margin-bottom: 17px;
+  color: #67645c;
+  font-size: 9px;
+  line-height: 1.4;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.config-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.config-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.config-input {
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  padding: 0 7px;
+  border: 0;
+  border-bottom: 1px solid #171715;
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 17px;
+  letter-spacing: 0.01em;
+}
+
+.config-input:focus {
+  border-bottom-width: 2px;
+}
+
+.config-input::placeholder {
+  color: #c4c0b6;
+}
+
+.config-number {
+  width: 150px;
+  text-align: left;
+}
+
+.config-prefix {
+  flex: 0 0 auto;
+  color: var(--ink);
+  font-size: 20px;
+}
+
+.config-domain {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+  font-size: 15px;
+}
+
+.config-sign {
+  width: 42px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid #171715;
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 20px;
+  text-align: center;
+}
+
+.config-sign:focus {
+  border-bottom-width: 2px;
+}
+
+.config-x {
+  color: #7b776e;
+}
+
+.config-error {
+  min-height: 16px;
+  margin-top: 12px;
+  color: var(--red);
+  font-family: var(--sans);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+#configConfirm {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 38px;
+  margin-top: 3px;
+  border: 1px solid #141412;
+  background: #111;
+  color: #fff;
+  font-family: var(--sans);
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+}
+
+#configConfirm:hover {
+  background: #2a2a27;
+}
+
+#configConfirm:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 3px;
+}
+
+.config-footnote {
+  color: #99958b;
+  font-size: 9px;
+  line-height: 1.5;
+}
+
 /* ---------- Game over ---------- */
 
 .game-over {
@@ -496,12 +635,6 @@ body.is-building .control-hint {
 }
 
 @media (max-width: 760px), (max-height: 620px) {
-  .stage {
-    width: min(100vw, 100dvh);
-    height: min(100vw, 100dvh);
-    border: 0;
-  }
-
   .hud {
     top: 13px;
     left: 14px;
@@ -565,7 +698,7 @@ body.is-building .control-hint {
     right: auto;
     bottom: 10px;
     width: calc(100% - 20px);
-    max-width: 560px;
+    max-width: 680px;
     min-height: 56px;
     transform: translateX(-50%);
     animation: none;
@@ -596,11 +729,28 @@ body.is-building .control-hint {
 
   .build-help {
     display: flex;
-    width: 82px;
-    padding: 0 8px;
+    width: 76px;
+    padding: 0 7px;
     font-size: 7px;
     line-height: 1.35;
     white-space: normal;
+  }
+}
+
+@media (max-width: 480px) {
+  .build-help {
+    display: none;
+  }
+
+  .tool-glyph {
+    flex-basis: 19px;
+    width: 19px;
+    height: 19px;
+  }
+
+  .build-tool {
+    gap: 5px;
+    padding: 0 4px;
   }
 }
 

@@ -2,9 +2,10 @@
   "use strict";
 
   /* --------------------------------------------------------------------------
-     AXIS —a minimal Cartesian defense game.
-     World units are Cartesian: +x right, +y up. The view is a fixed 16 × 16
-     square at the start; the camera pans only near the two portals.
+     AXIS — a minimal Cartesian defense game.
+     World units are Cartesian: +x right, +y up. The fullscreen view is fitted
+     to 16 units on the shorter axis, so the starting frame covers at least
+     [-8, 8] on both axes. The world itself extends from -20 to 20.
      -------------------------------------------------------------------------- */
 
   const canvas = document.getElementById("field");
@@ -21,19 +22,26 @@
   const finalWaveEl = document.getElementById("finalWave");
   const finalPointsEl = document.getElementById("finalPoints");
   const restartBtn = document.getElementById("restartBtn");
+  const configDialog = document.getElementById("configDialog");
+  const configForm = document.getElementById("configForm");
+  const configTitleEl = document.getElementById("configTitle");
+  const configBodyEl = document.getElementById("configBody");
+  const configErrorEl = document.getElementById("configError");
+  const configConfirmBtn = document.getElementById("configConfirm");
   const toolButtons = Array.from(document.querySelectorAll(".build-tool"));
 
   /* Constants */
   const VIEW_SIZE = 16;
-  const HALF_VIEW = VIEW_SIZE / 2;
-  const WORLD_LEFT = -11;
-  const WORLD_RIGHT = 11;
-  const WORLD_TOP = 7.15;
+  const WORLD_LEFT = -20;
+  const WORLD_RIGHT = 20;
+  const WORLD_BOTTOM = -20;
+  const WORLD_TOP = 20;
   const START_POINTS = 500;
   const MAX_HP = 10;
 
-  const PLAYER_HW = 0.38;
-  const PLAYER_HH = 0.52;
+  const PLAYER_DRAW_SCALE = 0.5;
+  const PLAYER_HW = 0.19;
+  const PLAYER_HH = 0.26;
   const MOVE_SPEED = 4.6;
   const GRAVITY = -29;
   const JUMP_SPEED = 11.6;
@@ -43,11 +51,12 @@
   const BOLT_LIFE = 2.2;
   const GRAPPLE_RANGE = 7.5;
   const GRAPPLE_SPEED = 38;
-  const GRAPPLE_PULL_SPEED = 22;
+  const GRAPPLE_PULL_ACCEL = 105;
+  const GRAPPLE_MAX_SPEED = 24;
 
-  const PORTAL_X = 10;
+  const PORTAL_X = 15;
   const PORTAL_PERIOD = 20;
-  const PORTAL_OPEN_TIME = 2.8;
+  const PORTAL_OPEN_TIME = 3.2;
   const PORTAL_VISIBLE_WIDTH = 1.16;
   const PORTAL_HEIGHT = 2.25;
 
@@ -55,13 +64,24 @@
   const MONSTER_R = 0.43;
   const MONSTER_REWARD = 100;
   const MONSTER_WAVE_CAP = 5;
+  const TRIANGLE_HP = 10;
+  const TRIANGLE_HW = 0.62;
+  const TRIANGLE_HH = 0.76;
+  const TRIANGLE_REWARD = 200;
+  const TRIANGLE_WAVE_START = 7;
+  const TRIANGLE_WAVE_MAX = 9;
 
-  const COST = { tower: 400, platform: 50 };
-  const BUILD_MS = { tower: 2000, platform: 1000 };
+  const COST = { tower: 400, platform: 50, healer: 600 };
+  const BUILD_MS = { tower: 2000, platform: 1000, healer: 2000 };
   const REFUND_RATE = 0.25;
-  const TOWER_RANGE = 7.2;
   const TOWER_DAMAGE = 1;
   const TOWER_FIRE_INTERVAL = 1;
+  const PATH_SHOT_SPEED = 15;
+  const PATH_SHOT_LIFE = 4;
+  const HEALER_W = 2;
+  const HEALER_H = 2;
+  const HEAL_INTERVAL = 10;
+  const HEAL_AMOUNT = 1;
 
   const COLORS = {
     ink: "#0b0b0b",
@@ -80,7 +100,9 @@
   let DPR = 1;
   let scale = 1;
   let camX = 0;
-  let camTarget = 0;
+  let camY = 0;
+  let camTargetX = 0;
+  let camTargetY = 0;
 
   /* Runtime state */
   let game;
@@ -137,12 +159,15 @@
       spawnPlan: [],
       monsters: [],
       bolts: [],
+      pathShots: [],
       particles: [],
       texts: [],
       buildings: [],
       nextBuildingId: 1,
       kills: 0,
       gameOver: false,
+      config: null,
+      configQueue: [],
       build: {
         active: false,
         tool: "platform",
@@ -173,9 +198,12 @@
     };
 
     camX = 0;
-    camTarget = 0;
+    camY = 0;
+    camTargetX = 0;
+    camTargetY = 0;
     keys.clear();
     gameOverEl.hidden = true;
+    configDialog.hidden = true;
     document.body.classList.remove("is-building");
     buildBar.hidden = true;
     controlHint.hidden = false;
@@ -209,6 +237,11 @@
       restartBtn.blur();
     });
 
+    configForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      submitConfig();
+    });
+
     for (const button of toolButtons) {
       button.addEventListener("click", () => {
         if (!game.build.active) return;
@@ -226,7 +259,7 @@
   }
 
   function onPointerDown(event) {
-    if (!game) return;
+    if (!game || game.config) return;
     const rect = canvas.getBoundingClientRect();
     mouse.sx = event.clientX - rect.left;
     mouse.sy = event.clientY - rect.top;
@@ -246,6 +279,8 @@
 
   function onKeyDown(event) {
     if (!game) return;
+
+    if (game.config) return;
 
     if (event.code === "KeyR" && game.gameOver) {
       event.preventDefault();
@@ -270,9 +305,19 @@
         selectTool("platform", true);
       } else if (event.code === "Digit3") {
         event.preventDefault();
-        selectTool("demolish", true);
-      } else if (event.code === "KeyE" || event.code === "Space") {
+        selectTool("healer", true);
+      } else if (event.code === "Digit4") {
         event.preventDefault();
+        selectTool("demolish", true);
+      } else if (["KeyA", "ArrowLeft", "KeyD", "ArrowRight"].includes(event.code)) {
+        event.preventDefault();
+        keys.add(event.code);
+      } else if (event.code === "Space" && !event.repeat) {
+        event.preventDefault();
+        tryJump();
+      } else if (event.code === "KeyS" && !event.repeat) {
+        event.preventDefault();
+        tryDropThroughPlatform();
       }
       return;
     }
@@ -290,19 +335,29 @@
     }
 
     if (event.code === "Space" && !event.repeat) {
-      if (player.grounded || player.onPlatform) {
-        player.vy = JUMP_SPEED;
-        player.grounded = false;
-        player.onPlatform = null;
-        player.dropTimer = 0;
-      }
+      tryJump();
     }
 
-    if (event.code === "KeyS" && !event.repeat && player.onPlatform && !player.grapple) {
+    if (event.code === "KeyS" && !event.repeat) {
+      tryDropThroughPlatform();
+    }
+  }
+
+  function tryJump() {
+    if (player.grounded || player.onPlatform) {
+      player.vy = JUMP_SPEED;
+      player.grounded = false;
+      player.onPlatform = null;
+      player.dropTimer = 0;
+    }
+  }
+
+  function tryDropThroughPlatform() {
+    if (player.onPlatform && !player.grapple) {
       player.dropTimer = 0.34;
       player.onPlatform = null;
       player.grounded = false;
-      player.y -= 0.035;
+      player.y -= 0.03;
       player.vy = -0.6;
     }
   }
@@ -312,7 +367,7 @@
   }
 
   function toggleBuildMode() {
-    if (game.gameOver) return;
+    if (game.gameOver || game.config) return;
     if (game.build.active) exitBuildMode();
     else enterBuildMode();
   }
@@ -321,6 +376,7 @@
     if (!game) return;
     game.build.active = true;
     keys.clear();
+    player.grapple = null;
     document.body.classList.add("is-building");
     buildBar.hidden = false;
     controlHint.hidden = true;
@@ -335,7 +391,7 @@
   }
 
   function selectTool(tool, withSound) {
-    if (!["tower", "platform", "demolish"].includes(tool)) return;
+    if (!["tower", "platform", "healer", "demolish"].includes(tool)) return;
     game.build.tool = tool;
     for (const button of toolButtons) {
       button.classList.toggle("is-active", button.dataset.tool === tool);
@@ -376,7 +432,7 @@
     for (let i = 0; i < pips.length; i += 1) {
       pips[i].classList.toggle("is-lost", i >= game.hp);
     }
-    healthPipsEl.setAttribute("aria-label", `生命值${Math.max(0, game.hp)} / ${MAX_HP}`);
+    healthPipsEl.setAttribute("aria-label", `生命值 ${Math.max(0, game.hp)} / ${MAX_HP}`);
   }
 
   function syncBuildAffordability() {
@@ -417,16 +473,27 @@
   }
 
   function tick(dt) {
-    if (!game.gameOver) {
-      updateConstruction(performance.now());
+    if (game.config) {
+      updateClock(false);
+      return;
     }
 
-    if (!game.build.active && !game.gameOver) {
+    if (!game.gameOver) {
+      updateConstruction(performance.now());
+      if (game.config) {
+        updateClock(false);
+        return;
+      }
+    }
+
+    if (game.build.active && !game.gameOver) {
+      updatePlayer(dt, false);
+      updateCamera(dt);
+      updateEffects(dt);
+    } else if (!game.gameOver) {
       simulate(dt);
       updateCamera(dt);
     } else {
-      // Building continues on wall-clock time while the simulation is frozen.
-      // Let construction sparks and small feedback finish animating.
       updateEffects(dt);
     }
 
@@ -434,8 +501,26 @@
   }
 
   function updateCamera(dt) {
-    camTarget = clamp(player.x, -3.45, 3.45);
-    camX += (camTarget - camX) * (1 - Math.exp(-9 * dt));
+    const view = viewBounds();
+    const feet = player.y - player.halfH;
+    let targetX = 0;
+    let targetY = 0;
+
+    if (player.x > 5) targetX = player.x - 5;
+    else if (player.x < -5) targetX = player.x + 5;
+
+    if (feet > 4) targetY = feet - 4;
+
+    const minX = WORLD_LEFT + view.halfW;
+    const maxX = WORLD_RIGHT - view.halfW;
+    const minY = WORLD_BOTTOM + view.halfH;
+    const maxY = WORLD_TOP - view.halfH;
+    camTargetX = minX > maxX ? (WORLD_LEFT + WORLD_RIGHT) / 2 : clamp(targetX, minX, maxX);
+    camTargetY = minY > maxY ? (WORLD_BOTTOM + WORLD_TOP) / 2 : clamp(targetY, minY, maxY);
+
+    const easing = 1 - Math.exp(-9 * dt);
+    camX += (camTargetX - camX) * easing;
+    camY += (camTargetY - camY) * easing;
   }
 
   function simulate(dt) {
@@ -452,17 +537,19 @@
       game.spawnClock += dt;
       while (game.spawnPlan.length && game.spawnPlan[0].at <= game.spawnClock) {
         const plan = game.spawnPlan.shift();
-        spawnMonster(plan.side);
+        spawnMonster(plan.side, plan.kind);
       }
     }
 
     const portalTarget = game.portalOpenT > 0 ? 1 : 0;
     game.portalAmount += (portalTarget - game.portalAmount) * (1 - Math.exp(-13 * dt));
 
-    updatePlayer(dt);
+    updatePlayer(dt, true);
     updateMonsters(dt);
     updateTowers(dt);
+    updatePathShots(dt);
     updateBolts(dt);
+    updateHealers(dt);
     updateEffects(dt);
   }
 
@@ -490,17 +577,30 @@
     return value / scale;
   }
 
+  function viewBounds() {
+    const halfW = W / (2 * scale);
+    const halfH = H / (2 * scale);
+    return {
+      halfW,
+      halfH,
+      left: camX - halfW,
+      right: camX + halfW,
+      bottom: camY - halfH,
+      top: camY + halfH,
+    };
+  }
+
   function mouseWorld() {
     return {
       x: (mouse.sx - W / 2) / scale + camX,
-      y: (H / 2 - mouse.sy) / scale,
+      y: (H / 2 - mouse.sy) / scale + camY,
     };
   }
 
   function worldToScreen(x, y) {
     return {
       x: W / 2 + (x - camX) * scale,
-      y: H / 2 - y * scale,
+      y: H / 2 - (y - camY) * scale,
     };
   }
 
@@ -510,9 +610,9 @@
     }
     const target = mouseWorld();
     const dx = target.x - player.x;
-    const dy = target.y - (player.y + 0.08);
+    const dy = target.y - (player.y + 0.04);
     const len = Math.hypot(dx, dy);
-    if (len < 0.15) {
+    if (len < 0.08) {
       return { x: player.facing, y: 0 };
     }
     return { x: dx / len, y: dy / len };
@@ -522,7 +622,7 @@
      Player
      -------------------------------------------------------------------------- */
 
-  function updatePlayer(dt) {
+  function updatePlayer(dt, allowCombat) {
     const p = player;
     p.invuln = Math.max(0, p.invuln - dt);
     p.dropTimer = Math.max(0, p.dropTimer - dt);
@@ -532,24 +632,49 @@
 
     updateAim();
 
-    p.fireTimer -= dt;
-    if (p.fireTimer <= 0) {
-      firePlayerBolt();
-      p.fireTimer += FIRE_INTERVAL;
-      if (p.fireTimer <= 0) p.fireTimer = FIRE_INTERVAL;
+    if (allowCombat) {
+      p.fireTimer -= dt;
+      if (p.fireTimer <= 0) {
+        firePlayerBolt();
+        p.fireTimer += FIRE_INTERVAL;
+        if (p.fireTimer <= 0) p.fireTimer = FIRE_INTERVAL;
+      }
     }
 
-    if (p.grapple) {
-      updateGrapple(dt);
-      return;
+    // The hook itself extends even while the character keeps moving normally.
+    if (p.grapple && (p.grapple.mode === "fly" || p.grapple.mode === "retract")) {
+      updateGrappleTip(dt);
     }
 
+    const pulling = p.grapple && p.grapple.mode === "pull";
     const left = keys.has("KeyA") || keys.has("ArrowLeft");
     const right = keys.has("KeyD") || keys.has("ArrowRight");
     const move = (right ? 1 : 0) - (left ? 1 : 0);
     if (move !== 0) p.facing = move;
 
-    p.vx = move * MOVE_SPEED;
+    if (!pulling) {
+      p.vx = move * MOVE_SPEED;
+    } else {
+      const dx = p.grapple.target.x - p.x;
+      const dy = p.grapple.target.y - p.y;
+      const distance = Math.hypot(dx, dy);
+      if (distance < 0.58) {
+        p.grapple = null;
+        p.grappleCd = 0.12;
+        p.vx *= 0.18;
+        p.vy *= 0.18;
+      } else {
+        p.vx += (dx / distance) * GRAPPLE_PULL_ACCEL * dt;
+        p.vy += (dy / distance) * GRAPPLE_PULL_ACCEL * dt;
+        p.vx += move * MOVE_SPEED * 1.8 * dt;
+        const speed = Math.hypot(p.vx, p.vy);
+        if (speed > GRAPPLE_MAX_SPEED) {
+          p.vx = (p.vx / speed) * GRAPPLE_MAX_SPEED;
+          p.vy = (p.vy / speed) * GRAPPLE_MAX_SPEED;
+        }
+      }
+    }
+
     p.vy += GRAVITY * dt;
     p.kbx *= Math.exp(-9 * dt);
     p.kby *= Math.exp(-9 * dt);
@@ -599,10 +724,10 @@
   }
 
   function firePlayerBolt() {
-    if (game.gameOver || game.build.active) return;
+    if (game.gameOver || game.build.active || game.config) return;
     const direction = aimDirection();
-    const originX = player.x + direction.x * 0.62;
-    const originY = player.y + 0.06 + direction.y * 0.62;
+    const originX = player.x + direction.x * 0.3;
+    const originY = player.y + 0.03 + direction.y * 0.3;
     game.bolts.push({
       x: originX,
       y: originY,
@@ -618,7 +743,7 @@
   }
 
   function toggleGrapple() {
-    if (game.gameOver || game.build.active) return;
+    if (game.gameOver || game.build.active || game.config) return;
     if (player.grapple) {
       player.grapple = null;
       player.grappleCd = 0.16;
@@ -631,9 +756,9 @@
       mode: "fly",
       dirX: direction.x,
       dirY: direction.y,
-      tipX: player.x + direction.x * 0.45,
-      tipY: player.y + 0.08 + direction.y * 0.45,
-      distance: 0.45,
+      tipX: player.x + direction.x * 0.28,
+      tipY: player.y + 0.04 + direction.y * 0.28,
+      distance: 0.28,
       maxDistance: GRAPPLE_RANGE,
       anchor: null,
       target: null,
@@ -643,7 +768,7 @@
     player.aimAngle = Math.atan2(direction.y, direction.x);
   }
 
-  function updateGrapple(dt) {
+  function updateGrappleTip(dt) {
     const grapple = player.grapple;
     if (!grapple) return;
 
@@ -676,9 +801,9 @@
 
     if (grapple.mode === "retract") {
       const dx = player.x - grapple.tipX;
-      const dy = player.y + 0.08 - grapple.tipY;
+      const dy = player.y + 0.04 - grapple.tipY;
       const distance = Math.hypot(dx, dy);
-      if (distance < 0.45) {
+      if (distance < 0.35) {
         player.grapple = null;
         player.grappleCd = 0.12;
         return;
@@ -686,34 +811,6 @@
       const step = Math.min(GRAPPLE_SPEED * 1.7 * dt, distance);
       grapple.tipX += (dx / distance) * step;
       grapple.tipY += (dy / distance) * step;
-      return;
-    }
-
-    if (grapple.mode === "pull") {
-      const dx = grapple.target.x - player.x;
-      const dy = grapple.target.y - player.y;
-      const distance = Math.hypot(dx, dy);
-      if (distance < 0.32) {
-        player.x = grapple.target.x;
-        player.y = grapple.target.y;
-        player.vx = 0;
-        player.vy = 0;
-        player.kbx = 0;
-        player.kby = 0;
-        player.grounded = grapple.kind === "platform" || grapple.kind === "floor";
-        player.onPlatform = grapple.kind === "platform" ? grapple.platform : null;
-        player.grapple = null;
-        player.grappleCd = 0.1;
-        return;
-      }
-
-      const step = Math.min(GRAPPLE_PULL_SPEED * dt, distance);
-      player.x += (dx / distance) * step;
-      player.y += (dy / distance) * step;
-      player.x = clamp(player.x, WORLD_LEFT + player.halfW, WORLD_RIGHT - player.halfW);
-      player.y = clamp(player.y, player.halfH, WORLD_TOP - player.halfH);
-      player.vx = 0;
-      player.vy = 0;
     }
   }
 
@@ -723,7 +820,7 @@
       if (t < 0.015 || t > 1) return;
       const dx = x - player.x;
       const dy = y - player.y;
-      if (Math.hypot(dx, dy) < 0.55) return;
+      if (Math.hypot(dx, dy) < 0.3) return;
       if (!best || t < best.t) {
         best = { t, x, y, kind, platform };
       }
@@ -788,8 +885,6 @@
 
     player.grounded = false;
     player.onPlatform = null;
-    player.vx = 0;
-    player.vy = 0;
   }
 
   function segmentRectT(x1, y1, x2, y2, left, right, bottom, top) {
@@ -823,35 +918,58 @@
      Portals, waves, monsters
      -------------------------------------------------------------------------- */
 
+  function triangleCountForWave(wave) {
+    if (wave < TRIANGLE_WAVE_START) return 0;
+    return wave >= TRIANGLE_WAVE_MAX ? 3 : 2;
+  }
+
   function triggerWave() {
     game.wave += 1;
-    const count = Math.min(game.wave + 1, MONSTER_WAVE_CAP);
-    const startSide = game.wave % 2 === 0 ? 1 : -1;
+    const circlesPerPortal = Math.min(game.wave + 1, MONSTER_WAVE_CAP);
+    const trianglesPerPortal = triangleCountForWave(game.wave);
     game.spawnPlan = [];
-    for (let i = 0; i < count; i += 1) {
-      game.spawnPlan.push({
-        at: 0.28 + i * 0.27,
-        side: i % 2 === 0 ? startSide : -startSide,
-      });
+    let lastAt = 0;
+
+    for (const side of [-1, 1]) {
+      const sideOffset = side > 0 ? 0.08 : 0;
+      for (let i = 0; i < circlesPerPortal; i += 1) {
+        const at = 0.24 + i * 0.22 + sideOffset;
+        game.spawnPlan.push({ at, side, kind: "circle" });
+        lastAt = Math.max(lastAt, at);
+      }
+      for (let i = 0; i < trianglesPerPortal; i += 1) {
+        const at = 0.24 + (circlesPerPortal + i) * 0.26 + sideOffset;
+        game.spawnPlan.push({ at, side, kind: "triangle" });
+        lastAt = Math.max(lastAt, at);
+      }
     }
+
+    game.spawnPlan.sort((a, b) => a.at - b.at);
     game.spawnClock = 0;
-    game.portalOpenT = PORTAL_OPEN_TIME;
+    game.portalOpenT = Math.max(PORTAL_OPEN_TIME, lastAt + 0.8);
     game.portalTimer = PORTAL_PERIOD;
     syncWave(true);
     updateClock(true);
   }
 
-  function spawnMonster(side) {
-    const x = side * (PORTAL_X - PORTAL_VISIBLE_WIDTH / 2 - MONSTER_R + 0.15);
+  function spawnMonster(side, kind) {
+    const triangle = kind === "triangle";
+    const radius = triangle ? TRIANGLE_HW : MONSTER_R;
+    const x = side * (PORTAL_X - PORTAL_VISIBLE_WIDTH / 2 - radius + 0.15);
     game.monsters.push({
       x,
-      y: 1.2,
+      y: triangle ? 1.5 : 1.2,
       vx: 0,
       vy: -0.3,
       kb: 0,
-      r: MONSTER_R,
-      hp: MONSTER_HP,
-      maxHp: MONSTER_HP,
+      shape: triangle ? "triangle" : "circle",
+      r: triangle ? 0 : MONSTER_R,
+      halfW: triangle ? TRIANGLE_HW : MONSTER_R,
+      halfH: triangle ? TRIANGLE_HH : MONSTER_R,
+      collisionR: triangle ? TRIANGLE_HW : MONSTER_R,
+      hp: triangle ? TRIANGLE_HP : MONSTER_HP,
+      maxHp: triangle ? TRIANGLE_HP : MONSTER_HP,
+      reward: triangle ? TRIANGLE_REWARD : MONSTER_REWARD,
       grounded: false,
       jumpCd: 0.8 + Math.random() * 0.8,
       flash: 0,
@@ -871,32 +989,40 @@
       monster.flash = Math.max(0, monster.flash - dt * 6.5);
       monster.jumpCd -= dt;
 
+      const footOffset = monster.shape === "triangle" ? monster.halfH : monster.r;
       const dx = p.x - monster.x;
-      const speed = 0.9 + Math.min(0.95, game.wave * 0.055);
+      const baseSpeed = monster.shape === "triangle" ? 0.65 : 0.9;
+      const speed = baseSpeed + Math.min(0.95, game.wave * 0.045);
       const targetVx = Math.abs(dx) > 0.16 ? Math.sign(dx) * speed : 0;
       monster.kb *= Math.exp(-6 * dt);
       monster.vx = targetVx + monster.kb;
 
-      if (monster.grounded && p.y > monster.y + 1.1 && Math.abs(dx) < 4.6 && monster.jumpCd <= 0) {
-        monster.vy = 10.7;
+      if (
+        monster.grounded &&
+        p.y > monster.y + footOffset + 0.7 &&
+        Math.abs(dx) < 4.6 &&
+        monster.jumpCd <= 0
+      ) {
+        monster.vy = 10.9;
         monster.grounded = false;
         monster.jumpCd = 1.25 + Math.random() * 0.9;
       }
 
       monster.vy += GRAVITY * dt;
-      const prevFeet = monster.y - monster.r;
+      const prevFeet = monster.y - footOffset;
       monster.x += monster.vx * dt;
       monster.y += monster.vy * dt;
-      monster.x = clamp(monster.x, WORLD_LEFT + monster.r, WORLD_RIGHT - monster.r);
+      const edge = monster.shape === "triangle" ? monster.halfW : monster.r;
+      monster.x = clamp(monster.x, WORLD_LEFT + edge, WORLD_RIGHT - edge);
       monster.grounded = false;
 
       if (monster.vy <= 0) {
         for (const building of game.buildings) {
           if (!building.built || building.type !== "platform") continue;
-          if (Math.abs(monster.x - building.x) > 0.52 + monster.r * 0.42) continue;
+          if (Math.abs(monster.x - building.x) > 0.52 + edge * 0.42) continue;
           const top = building.y;
-          if (prevFeet >= top - 0.035 && monster.y - monster.r <= top && monster.y > top) {
-            monster.y = top + monster.r;
+          if (prevFeet >= top - 0.035 && monster.y - footOffset <= top && monster.y > top) {
+            monster.y = top + footOffset;
             monster.vy = 0;
             monster.grounded = true;
             break;
@@ -904,8 +1030,8 @@
         }
       }
 
-      if (monster.y < monster.r) {
-        monster.y = monster.r;
+      if (monster.y < footOffset) {
+        monster.y = footOffset;
         monster.vy = 0;
         monster.grounded = true;
       }
@@ -916,15 +1042,26 @@
       }
 
       // Contact damage
-      const closestX = clamp(monster.x, p.x - p.halfW, p.x + p.halfW);
-      const closestY = clamp(monster.y, p.y - p.halfH, p.y + p.halfH);
-      const distance = Math.hypot(monster.x - closestX, monster.y - closestY);
-      if (distance < monster.r && p.invuln <= 0 && !game.gameOver) {
-        damagePlayer(monster);
+      if (monster.shape === "triangle") {
+        if (
+          Math.abs(monster.x - p.x) < monster.halfW + p.halfW &&
+          Math.abs(monster.y - p.y) < monster.halfH + p.halfH &&
+          p.invuln <= 0 &&
+          !game.gameOver
+        ) {
+          damagePlayer(monster);
+        }
+      } else {
+        const closestX = clamp(monster.x, p.x - p.halfW, p.x + p.halfW);
+        const closestY = clamp(monster.y, p.y - p.halfH, p.y + p.halfH);
+        const distance = Math.hypot(monster.x - closestX, monster.y - closestY);
+        if (distance < monster.r && p.invuln <= 0 && !game.gameOver) {
+          damagePlayer(monster);
+        }
       }
     }
 
-    // Keep circles from collapsing into a single point.
+    // Keep geometric bodies from collapsing into a single point.
     for (let i = 0; i < game.monsters.length; i += 1) {
       const a = game.monsters[i];
       if (a.dead) continue;
@@ -933,7 +1070,7 @@
         if (b.dead) continue;
         const dx = b.x - a.x;
         const dy = b.y - a.y;
-        const minDist = a.r + b.r - 0.03;
+        const minDist = a.collisionR + b.collisionR - 0.03;
         if (Math.abs(dx) < minDist && Math.abs(dy) < minDist) {
           const push = (minDist - Math.abs(dx)) * 0.5;
           const dir = dx === 0 ? 1 : Math.sign(dx);
@@ -970,6 +1107,13 @@
       buildBar.hidden = true;
       controlHint.hidden = false;
     }
+    if (game.config) {
+      game.config = null;
+      configDialog.hidden = true;
+      configBodyEl.innerHTML = "";
+      configErrorEl.textContent = "";
+    }
+    game.configQueue = [];
     keys.clear();
     player.grapple = null;
     finalWaveEl.textContent = `WAVE ${String(game.wave).padStart(2, "0")}`;
@@ -992,6 +1136,9 @@
         building.progress = 1;
         changed = true;
         spawnBuildCompleteParticles(building);
+        if ((building.type === "tower" || building.type === "healer") && !building.configured) {
+          requestBuildingConfig(building);
+        }
       }
     }
     if (changed) {
@@ -999,52 +1146,462 @@
     }
   }
 
-  function updateTowers(dt) {
-    for (const building of game.buildings) {
-      if (building.type !== "tower" || !building.built) continue;
-      building.recoil = Math.max(0, (building.recoil || 0) - dt * 8);
-      building.cooldown = (building.cooldown || 0) - dt;
+  function requestBuildingConfig(building) {
+    if (building.configured || game.gameOver) return;
+    if (!game.configQueue.includes(building.id)) {
+      game.configQueue.push(building.id);
+    }
+    maybeOpenConfigDialog();
+  }
 
-      let target = null;
-      let targetDistance = Infinity;
-      const turretY = building.y + 1.04;
-      for (const monster of game.monsters) {
-        if (monster.dead) continue;
-        const distance = Math.hypot(monster.x - building.x, monster.y - turretY);
-        if (distance < targetDistance && distance <= TOWER_RANGE) {
-          target = monster;
-          targetDistance = distance;
+  function maybeOpenConfigDialog() {
+    if (game.config || game.gameOver) return;
+    while (game.configQueue.length) {
+      const id = game.configQueue.shift();
+      const building = game.buildings.find((candidate) => candidate.id === id);
+      if (!building || !building.built || building.configured) continue;
+      openConfigDialog(building);
+      return;
+    }
+  }
+
+  function openConfigDialog(building) {
+    game.config = { buildingId: building.id, type: building.type };
+    keys.clear();
+    player.grapple = null;
+    configErrorEl.textContent = "";
+    const turretY = building.y + 1.04;
+    const towerX = formatNumber(building.x);
+
+    if (building.type === "healer") {
+      configTitleEl.textContent = "治疗仪 · 治疗区域";
+      configBodyEl.innerHTML = `
+        <div class="config-row">
+          <span class="config-prefix">x &gt;</span>
+          <input id="configNumber" class="config-input config-number" inputmode="decimal" placeholder="0" autocomplete="off">
+        </div>
+      `;
+    } else {
+      configTitleEl.textContent = `箭塔 (${towerX}, ${formatNumber(turretY)})`;
+      configBodyEl.innerHTML = `
+        <div class="config-row">
+          <input id="configEquation" class="config-input" placeholder="y = ..." autocomplete="off" spellcheck="false" value="y = ${formatNumber(turretY)}">
+        </div>
+        <div class="config-domain">
+          <span>x</span>
+          <input id="configSign" class="config-sign" maxlength="1" placeholder="&lt;" autocomplete="off" aria-label="定义域方向">
+          <span class="config-x">${towerX}</span>
+        </div>
+      `;
+    }
+
+    configDialog.hidden = false;
+    const focusTarget = configBodyEl.querySelector("input");
+    window.setTimeout(() => focusTarget && focusTarget.focus(), 20);
+  }
+
+  function submitConfig() {
+    if (!game.config) return;
+    const building = game.buildings.find((candidate) => candidate.id === game.config.buildingId);
+    if (!building) {
+      closeConfigDialog();
+      return;
+    }
+
+    if (building.type === "healer") {
+      const input = document.getElementById("configNumber");
+      const threshold = Number.parseFloat(input ? input.value : "");
+      if (!Number.isFinite(threshold)) {
+        configErrorEl.textContent = "请输入数字";
+        return;
+      }
+      building.threshold = threshold;
+      building.configured = true;
+      building.healTimer = HEAL_INTERVAL;
+      closeConfigDialog();
+      return;
+    }
+
+    const equationInput = document.getElementById("configEquation");
+    const signInput = document.getElementById("configSign");
+    const rawEquation = equationInput ? equationInput.value : "";
+    const sign = signInput ? signInput.value.trim().replace("＜", "<").replace("＞", ">") : "";
+    const turretY = building.y + 1.04;
+
+    if (sign !== "<" && sign !== ">") {
+      configErrorEl.textContent = "请输入 < 或 >";
+      return;
+    }
+
+    try {
+      const equationFn = parseTowerEquation(rawEquation, building.x, turretY);
+      building.equationSource = rawEquation.trim();
+      building.equationFn = equationFn;
+      building.direction = sign === ">" ? 1 : -1;
+      building.configured = true;
+      building.cooldown = 0.25;
+      const dy = equationFn(building.x + building.direction * 0.1) - turretY;
+      building.angle = Math.atan2(dy, building.direction * 0.1);
+      closeConfigDialog();
+    } catch (error) {
+      configErrorEl.textContent = error && error.message ? error.message : "方程式无法识别";
+    }
+  }
+
+  function closeConfigDialog() {
+    game.config = null;
+    configDialog.hidden = true;
+    configBodyEl.innerHTML = "";
+    configErrorEl.textContent = "";
+    maybeOpenConfigDialog();
+  }
+
+  function formatNumber(value) {
+    return Number(value.toFixed(2)).toString();
+  }
+
+  function parseTowerEquation(source, towerX, towerY) {
+    let raw = String(source || "")
+      .replace(/＝/g, "=")
+      .replace(/[−–—]/g, "-")
+      .replace(/＜/g, "<")
+      .replace(/＞/g, ">")
+      .replace(/π/g, "pi")
+      .trim();
+
+    if (!raw) throw new Error("方程式无法识别");
+    if (/^x\s*=/i.test(raw)) throw new Error("基础箭塔无法垂直打击");
+
+    let expression = raw;
+    const equalsIndex = raw.indexOf("=");
+    if (equalsIndex >= 0) {
+      if (raw.indexOf("=", equalsIndex + 1) >= 0) throw new Error("方程式无法识别");
+      const left = raw.slice(0, equalsIndex).trim().toLowerCase();
+      const right = raw.slice(equalsIndex + 1).trim();
+      if (left === "x") throw new Error("基础箭塔无法垂直打击");
+      if (left !== "y") throw new Error("方程式无法识别");
+      expression = right;
+    }
+    if (!expression) throw new Error("方程式无法识别");
+
+    const ast = parseMathExpression(expression);
+    const fn = (x) => evalMath(ast, x);
+    const pathY = fn(towerX);
+    if (!Number.isFinite(pathY) || Math.abs(pathY - towerY) > 0.14) {
+      throw new Error("发射路径需途径基础箭塔");
+    }
+    return fn;
+  }
+
+  function parseMathExpression(source) {
+    const tokens = tokenizeMath(source);
+    let position = 0;
+
+    const peek = () => tokens[position];
+    const consume = () => tokens[position++];
+    const isOp = (value) => peek() && peek().type === "op" && peek().value === value;
+    const startsPrimary = (token) => {
+      if (!token) return false;
+      if (token.type === "num") return true;
+      if (token.type === "name") return true;
+      return token.type === "op" && token.value === "(";
+    };
+
+    function parsePrimary() {
+      const token = consume();
+      if (!token) throw new Error("方程式无法识别");
+      if (token.type === "num") return { type: "number", value: token.value };
+      if (token.type === "op" && token.value === "(") {
+        const node = parseExpression();
+        if (!isOp(")")) throw new Error("方程式无法识别");
+        consume();
+        return node;
+      }
+      if (token.type === "name") {
+        if (token.value === "x") return { type: "variable" };
+        if (token.value === "pi") return { type: "number", value: Math.PI };
+        if (token.value === "e") return { type: "number", value: Math.E };
+        if (MATH_FUNCTIONS.has(token.value)) {
+          if (!isOp("(")) throw new Error("方程式无法识别");
+          consume();
+          const argument = parseExpression();
+          if (!isOp(")")) throw new Error("方程式无法识别");
+          consume();
+          return { type: "function", name: token.value, argument };
         }
       }
+      throw new Error("方程式无法识别");
+    }
 
-      if (target) {
-        building.angle = Math.atan2(target.y - turretY, target.x - building.x);
-        if (building.cooldown <= 0) {
-          fireTowerBolt(building, target);
-          building.cooldown = TOWER_FIRE_INTERVAL;
-          building.recoil = 1;
+    function parseUnary() {
+      if (isOp("+")) {
+        consume();
+        return parseUnary();
+      }
+      if (isOp("-")) {
+        consume();
+        return { type: "negate", value: parseUnary() };
+      }
+      return parsePrimary();
+    }
+
+    function parsePower() {
+      const base = parseUnary();
+      if (isOp("^")) {
+        consume();
+        return { type: "binary", op: "^", left: base, right: parsePower() };
+      }
+      return base;
+    }
+
+    function parseTerm() {
+      let left = parsePower();
+      while (true) {
+        if (isOp("*") || isOp("/")) {
+          const op = consume().value;
+          left = { type: "binary", op, left, right: parsePower() };
+        } else if (startsPrimary(peek())) {
+          left = { type: "binary", op: "*", left, right: parsePower() };
+        } else {
+          break;
         }
-      } else {
-        building.angle = -0.12;
+      }
+      return left;
+    }
+
+    function parseExpression() {
+      let left = parseTerm();
+      while (isOp("+") || isOp("-")) {
+        const op = consume().value;
+        left = { type: "binary", op, left, right: parseTerm() };
+      }
+      return left;
+    }
+
+    const ast = parseExpression();
+    if (position !== tokens.length) throw new Error("方程式无法识别");
+    return ast;
+  }
+
+  function tokenizeMath(source) {
+    const tokens = [];
+    let index = 0;
+    while (index < source.length) {
+      const char = source[index];
+      if (/\s/.test(char)) {
+        index += 1;
+        continue;
+      }
+      if (/[0-9.]/.test(char)) {
+        let end = index;
+        while (end < source.length && /[0-9.]/.test(source[end])) end += 1;
+        const value = Number.parseFloat(source.slice(index, end));
+        if (!Number.isFinite(value)) throw new Error("方程式无法识别");
+        tokens.push({ type: "num", value });
+        index = end;
+        continue;
+      }
+      if (/[a-z]/i.test(char)) {
+        let end = index;
+        while (end < source.length && /[a-z]/i.test(source[end])) end += 1;
+        tokens.push({ type: "name", value: source.slice(index, end).toLowerCase() });
+        index = end;
+        continue;
+      }
+      if (char === "*" && source[index + 1] === "*") {
+        tokens.push({ type: "op", value: "^" });
+        index += 2;
+        continue;
+      }
+      if ("+-*/^()".includes(char)) {
+        tokens.push({ type: "op", value: char });
+        index += 1;
+        continue;
+      }
+      throw new Error("方程式无法识别");
+    }
+    return tokens;
+  }
+
+  const MATH_FUNCTIONS = new Set(["sin", "cos", "tan", "sqrt", "abs", "ln", "log", "exp"]);
+
+  function evalMath(node, x) {
+    if (node.type === "number") return node.value;
+    if (node.type === "variable") return x;
+    if (node.type === "negate") return -evalMath(node.value, x);
+    if (node.type === "function") {
+      const value = evalMath(node.argument, x);
+      switch (node.name) {
+        case "sin":
+          return Math.sin(value);
+        case "cos":
+          return Math.cos(value);
+        case "tan":
+          return Math.tan(value);
+        case "sqrt":
+          return Math.sqrt(value);
+        case "abs":
+          return Math.abs(value);
+        case "ln":
+          return Math.log(value);
+        case "log":
+          return Math.log(value);
+        case "exp":
+          return Math.exp(value);
+        default:
+          return NaN;
+      }
+    }
+    const left = evalMath(node.left, x);
+    const right = evalMath(node.right, x);
+    switch (node.op) {
+      case "+":
+        return left + right;
+      case "-":
+        return left - right;
+      case "*":
+        return left * right;
+      case "/":
+        return left / right;
+      case "^":
+        return Math.pow(left, right);
+      default:
+        return NaN;
+    }
+  }
+
+  function updateTowers(dt) {
+    for (const building of game.buildings) {
+      if (building.type !== "tower" || !building.built || !building.configured) continue;
+      building.recoil = Math.max(0, (building.recoil || 0) - dt * 8);
+      building.cooldown = (building.cooldown || 0) - dt;
+      const turretY = building.y + 1.04;
+      const nextY = building.equationFn(building.x + building.direction * 0.1);
+      if (Number.isFinite(nextY)) {
+        building.angle = Math.atan2(nextY - turretY, building.direction * 0.1);
+      }
+
+      if (building.cooldown <= 0 && pathHasTarget(building)) {
+        firePathShot(building);
+        building.cooldown = TOWER_FIRE_INTERVAL;
+        building.recoil = 1;
       }
     }
   }
 
-  function fireTowerBolt(building, target) {
-    const originY = building.y + 1.04;
-    const angle = Math.atan2(target.y - originY, target.x - building.x);
-    const dx = Math.cos(angle);
-    const dy = Math.sin(angle);
-    game.bolts.push({
-      x: building.x + dx * 0.4,
-      y: originY + dy * 0.4,
-      vx: dx * BOLT_SPEED,
-      vy: dy * BOLT_SPEED,
-      life: BOLT_LIFE,
+  function pathHasTarget(building) {
+    const turretY = building.y + 1.04;
+    const direction = building.direction;
+    for (const monster of game.monsters) {
+      if (monster.dead) continue;
+      const dx = monster.x - building.x;
+      if (dx * direction <= 0.1) continue;
+      if (Math.abs(dx) > WORLD_RIGHT - WORLD_LEFT) continue;
+      const pathY = building.equationFn(monster.x);
+      if (!Number.isFinite(pathY) || pathY < 0 || pathY > WORLD_TOP) continue;
+      const tolerance = monster.shape === "triangle" ? 0.9 : 0.58;
+      if (Math.abs(monster.y - pathY) <= tolerance) return true;
+    }
+    return false;
+  }
+
+  function firePathShot(building) {
+    const turretY = building.y + 1.04;
+    const direction = building.direction;
+    game.pathShots.push({
+      x: building.x,
+      y: turretY,
+      prevX: building.x,
+      prevY: turretY,
+      direction,
+      equationFn: building.equationFn,
+      life: PATH_SHOT_LIFE,
       damage: TOWER_DAMAGE,
-      source: "tower",
+      sourceId: building.id,
     });
-    spawnMuzzleParticles(building.x + dx * 0.45, originY + dy * 0.45, { x: dx, y: dy }, true);
+    const nextY = building.equationFn(building.x + direction * 0.1);
+    const angle = Number.isFinite(nextY)
+      ? Math.atan2(nextY - turretY, direction * 0.1)
+      : (direction > 0 ? 0 : Math.PI);
+    spawnMuzzleParticles(building.x, turretY, { x: Math.cos(angle), y: Math.sin(angle) }, true);
+  }
+
+  function updatePathShots(dt) {
+    for (const shot of game.pathShots) {
+      shot.life -= dt;
+      if (shot.life <= 0) {
+        shot.dead = true;
+        continue;
+      }
+
+      shot.prevX = shot.x;
+      shot.prevY = shot.y;
+      const nextX = shot.x + shot.direction * PATH_SHOT_SPEED * dt;
+      const nextY = shot.equationFn(nextX);
+
+      if (
+        !Number.isFinite(nextY) ||
+        nextX < WORLD_LEFT ||
+        nextX > WORLD_RIGHT ||
+        nextY > WORLD_TOP + 2
+      ) {
+        shot.dead = true;
+        continue;
+      }
+
+      if (nextY < 0) {
+        shot.dead = true;
+        spawnGroundHitParticles(nextX);
+        continue;
+      }
+
+      let hitMonster = null;
+      let hitT = 1;
+      for (const monster of game.monsters) {
+        if (monster.dead || monster.spawnT < 0.18) continue;
+        const t = segmentMonsterT(shot.prevX, shot.prevY, nextX, nextY, monster);
+        if (t !== null && t < hitT) {
+          hitT = t;
+          hitMonster = monster;
+        }
+      }
+
+      if (hitMonster) {
+        const tangentY = shot.equationFn(shot.prevX + shot.direction * 0.08) - shot.prevY;
+        damageMonster(hitMonster, shot.damage, shot.direction, tangentY * 10);
+        shot.dead = true;
+        continue;
+      }
+
+      shot.x = nextX;
+      shot.y = nextY;
+    }
+
+    game.pathShots = game.pathShots.filter((shot) => !shot.dead);
+  }
+
+  function updateHealers(dt) {
+    for (const building of game.buildings) {
+      if (building.type !== "healer" || !building.built || !building.configured) continue;
+      building.pulse = Math.max(0, (building.pulse || 0) - dt * 1.8);
+      building.healTimer -= dt;
+      if (building.healTimer <= 0) {
+        building.healTimer += HEAL_INTERVAL;
+        building.pulse = 1;
+        if (player.x > building.threshold && game.hp < MAX_HP) {
+          game.hp = Math.min(MAX_HP, game.hp + HEAL_AMOUNT);
+          syncHealth();
+          game.texts.push({
+            x: player.x,
+            y: player.y + 0.45,
+            text: `+${HEAL_AMOUNT}`,
+            life: 0.9,
+            maxLife: 0.9,
+          });
+          spawnHealParticles(player.x, player.y);
+        }
+      }
+    }
   }
 
   function updateBolts(dt) {
@@ -1064,7 +1621,7 @@
       let hitT = 1;
       for (const monster of game.monsters) {
         if (monster.dead || monster.spawnT < 0.18) continue;
-        const t = segmentCircleT(oldX, oldY, newX, newY, monster.x, monster.y, monster.r + 0.02);
+        const t = segmentMonsterT(oldX, oldY, newX, newY, monster);
         if (t !== null && t < hitT) {
           hitT = t;
           hitMonster = monster;
@@ -1112,6 +1669,58 @@
     return Math.hypot(cx - closestX, cy - closestY) <= radius ? t : null;
   }
 
+  function segmentMonsterT(x1, y1, x2, y2, monster) {
+    if (monster.shape === "triangle") {
+      const vertices = [
+        { x: monster.x, y: monster.y + monster.halfH },
+        { x: monster.x - monster.halfW, y: monster.y - monster.halfH },
+        { x: monster.x + monster.halfW, y: monster.y - monster.halfH },
+      ];
+      if (pointInTriangle(x1, y1, vertices)) return 0;
+      let best = null;
+      for (let i = 0; i < 3; i += 1) {
+        const t = segmentSegmentT(
+          x1,
+          y1,
+          x2,
+          y2,
+          vertices[i].x,
+          vertices[i].y,
+          vertices[(i + 1) % 3].x,
+          vertices[(i + 1) % 3].y
+        );
+        if (t !== null && (best === null || t < best)) best = t;
+      }
+      return best;
+    }
+    return segmentCircleT(x1, y1, x2, y2, monster.x, monster.y, monster.r + 0.02);
+  }
+
+  function pointInTriangle(px, py, vertices) {
+    const [a, b, c] = vertices;
+    const d1 = (px - b.x) * (a.y - b.y) - (a.x - b.x) * (py - b.y);
+    const d2 = (px - c.x) * (b.y - c.y) - (b.x - c.x) * (py - c.y);
+    const d3 = (px - a.x) * (c.y - a.y) - (c.x - a.x) * (py - a.y);
+    const hasNeg = d1 < 0 || d2 < 0 || d3 < 0;
+    const hasPos = d1 > 0 || d2 > 0 || d3 > 0;
+    return !(hasNeg && hasPos);
+  }
+
+  function segmentSegmentT(ax, ay, bx, by, cx, cy, dx, dy) {
+    const rX = bx - ax;
+    const rY = by - ay;
+    const sX = dx - cx;
+    const sY = dy - cy;
+    const denominator = rX * sY - rY * sX;
+    if (Math.abs(denominator) < 1e-9) return null;
+    const qpx = cx - ax;
+    const qpy = cy - ay;
+    const t = (qpx * sY - qpy * sX) / denominator;
+    const u = (qpx * rY - qpy * rX) / denominator;
+    if (t >= 0 && t <= 1 && u >= 0 && u <= 1) return t;
+    return null;
+  }
+
   function damageMonster(monster, damage, vx, vy) {
     if (monster.dead) return;
     monster.hp -= damage;
@@ -1123,13 +1732,14 @@
     if (monster.hp <= 0) {
       monster.dead = true;
       game.kills += 1;
-      game.points += MONSTER_REWARD;
+      const reward = monster.reward || MONSTER_REWARD;
+      game.points += reward;
       syncPoints(true);
       spawnMonsterDeathParticles(monster.x, monster.y);
       game.texts.push({
         x: monster.x,
         y: monster.y + 0.2,
-        text: `+${MONSTER_REWARD}`,
+        text: `+${reward}`,
         life: 0.85,
         maxLife: 0.85,
       });
@@ -1140,12 +1750,12 @@
      Build mode
      -------------------------------------------------------------------------- */
 
-  function findSupport(x, cursorY) {
+  function findSupport(x, cursorY, maxAbove = 1.32) {
     let best = null;
     for (const building of game.buildings) {
       if (!building.built || building.type !== "platform") continue;
       if (Math.abs(building.x - x) > 0.06) continue;
-      if (building.y < cursorY - 1.32 || building.y > cursorY + 0.36) continue;
+      if (building.y < cursorY - maxAbove || building.y > cursorY + 0.36) continue;
       if (!best || building.y > best.y) {
         best = { kind: "platform", y: building.y, platform: building };
       }
@@ -1157,23 +1767,47 @@
     return best;
   }
 
+  function buildingBounds(building) {
+    if (building.type === "platform") {
+      return { left: building.x - 0.5, right: building.x + 0.5, bottom: building.y - 0.14, top: building.y };
+    }
+    if (building.type === "healer") {
+      return {
+        left: building.x - HEALER_W / 2,
+        right: building.x + HEALER_W / 2,
+        bottom: building.y,
+        top: building.y + HEALER_H,
+      };
+    }
+    return { left: building.x - 0.5, right: building.x + 0.5, bottom: building.y, top: building.y + 1.3 };
+  }
+
+  function rectsOverlap(a, b) {
+    return a.left < b.right && a.right > b.left && a.bottom < b.top && a.top > b.bottom;
+  }
+
   function validateTower(x, support) {
     if (!support) return { ok: false, reason: "support" };
     if (game.points < COST.tower) return { ok: false, reason: "points" };
     if (x < WORLD_LEFT + 0.5 || x > WORLD_RIGHT - 0.5) return { ok: false, reason: "bounds" };
-    if (support.y + 1.3 > WORLD_TOP + 0.4) return { ok: false, reason: "height" };
+    if (support.y + 1.3 > WORLD_TOP - 0.2) return { ok: false, reason: "height" };
     if (Math.abs(Math.abs(x) - PORTAL_X) < 0.92 && support.y < 2.3) {
       return { ok: false, reason: "portal" };
     }
 
+    const bounds = { left: x - 0.5, right: x + 0.5, bottom: support.y, top: support.y + 1.3 };
     for (const building of game.buildings) {
       if (building.type === "platform") {
-        if (Math.abs(building.x - x) < 0.06 && building.y > support.y + 0.06 && building.y < support.y + 1.36) {
+        if (
+          Math.abs(building.x - x) < 0.06 &&
+          building.y > support.y + 0.06 &&
+          building.y < support.y + 1.36
+        ) {
           return { ok: false, reason: "overhead" };
         }
         continue;
       }
-      if (Math.abs(building.x - x) < 0.8 && Math.abs(building.y - support.y) < 0.45) {
+      if (rectsOverlap(bounds, buildingBounds(building))) {
         return { ok: false, reason: "occupied" };
       }
     }
@@ -1183,22 +1817,21 @@
   function validatePlatform(x, y) {
     if (game.points < COST.platform) return { ok: false, reason: "points" };
     if (y < 0.8) return { ok: false, reason: "ground" };
-    if (y > WORLD_TOP - 0.2) return { ok: false, reason: "height" };
+    if (y > WORLD_TOP - 0.5) return { ok: false, reason: "height" };
     if (x < WORLD_LEFT + 0.5 || x > WORLD_RIGHT - 0.5) return { ok: false, reason: "bounds" };
     if (Math.abs(Math.abs(x) - PORTAL_X) < 0.98 && y < 2.5) {
       return { ok: false, reason: "portal" };
     }
 
+    const bounds = { left: x - 0.5, right: x + 0.5, bottom: y - 0.14, top: y };
     for (const building of game.buildings) {
       if (building.type === "platform") {
         if (Math.abs(building.x - x) < 0.98 && Math.abs(building.y - y) < 0.24) {
           return { ok: false, reason: "occupied" };
         }
-      } else if (
-        Math.abs(building.x - x) < 0.78 &&
-        y + 0.14 > building.y - 0.05 &&
-        y < building.y + 1.32
-      ) {
+        continue;
+      }
+      if (rectsOverlap(bounds, buildingBounds(building))) {
         return { ok: false, reason: "occupied" };
       }
     }
@@ -1207,6 +1840,37 @@
       Math.abs(player.x - x) < 0.5 + PLAYER_HW &&
       player.y + PLAYER_HH + 0.05 > y &&
       player.y - PLAYER_HH - 0.05 < y + 0.14
+    ) {
+      return { ok: false, reason: "player" };
+    }
+    return { ok: true, reason: "" };
+  }
+
+  function validateHealer(x, support) {
+    if (!support || support.kind !== "platform") return { ok: false, reason: "support" };
+    if (game.points < COST.healer) return { ok: false, reason: "points" };
+    if (x - HEALER_W / 2 < WORLD_LEFT || x + HEALER_W / 2 > WORLD_RIGHT) {
+      return { ok: false, reason: "bounds" };
+    }
+    if (support.y + HEALER_H > WORLD_TOP - 0.2) return { ok: false, reason: "height" };
+    if (Math.abs(Math.abs(x) - PORTAL_X) < 1.35 && support.y < 2.5) {
+      return { ok: false, reason: "portal" };
+    }
+
+    const bounds = {
+      left: x - HEALER_W / 2,
+      right: x + HEALER_W / 2,
+      bottom: support.y,
+      top: support.y + HEALER_H,
+    };
+    for (const building of game.buildings) {
+      if (rectsOverlap(bounds, buildingBounds(building))) return { ok: false, reason: "occupied" };
+    }
+
+    if (
+      Math.abs(player.x - x) < HEALER_W / 2 + PLAYER_HW &&
+      player.y + PLAYER_HH + 0.05 > support.y &&
+      player.y - PLAYER_HH - 0.05 < support.y + HEALER_H
     ) {
       return { ok: false, reason: "player" };
     }
@@ -1237,7 +1901,19 @@
     }
 
     const x = tileCenter(point.x);
-    const support = findSupport(x, point.y);
+    const support = findSupport(x, point.y, tool === "healer" ? 2.15 : 1.32);
+    if (tool === "healer") {
+      const check = validateHealer(x, support);
+      return {
+        tool,
+        x,
+        y: support ? support.y : Math.round(point.y * 2) / 2,
+        support,
+        valid: check.ok,
+        reason: check.reason,
+      };
+    }
+
     const check = validateTower(x, support);
     return {
       tool,
@@ -1280,7 +1956,30 @@
     }
 
     const x = tileCenter(wx);
-    const support = findSupport(x, wy);
+    const support = findSupport(x, wy, tool === "healer" ? 2.15 : 1.32);
+    if (tool === "healer") {
+      const check = validateHealer(x, support);
+      if (!check.ok) return;
+      spendPoints(COST.healer);
+      game.buildings.push({
+        id: game.nextBuildingId++,
+        type: "healer",
+        x,
+        y: support.y,
+        cost: COST.healer,
+        built: false,
+        progress: 0,
+        startedAt: performance.now(),
+        supportId: support.platform ? support.platform.id : null,
+        configured: false,
+        threshold: null,
+        healTimer: HEAL_INTERVAL,
+        pulse: 0,
+      });
+      spawnBuildStartParticles(x, support.y);
+      return;
+    }
+
     const check = validateTower(x, support);
     if (!check.ok) return;
     spendPoints(COST.tower);
@@ -1294,6 +1993,10 @@
       progress: 0,
       startedAt: performance.now(),
       supportId: support.platform ? support.platform.id : null,
+      configured: false,
+      equationSource: null,
+      equationFn: null,
+      direction: 1,
       cooldown: 0.25,
       angle: -0.12,
       recoil: 0,
@@ -1314,6 +2017,14 @@
         if (Math.abs(x - building.x) <= 0.53 && y >= building.y - 0.2 && y <= building.y + 0.15) {
           return building;
         }
+      } else if (building.type === "healer") {
+        if (
+          Math.abs(x - building.x) <= HEALER_W / 2 &&
+          y >= building.y &&
+          y <= building.y + HEALER_H
+        ) {
+          return building;
+        }
       } else if (Math.abs(x - building.x) <= 0.52 && y >= building.y + 0.08 && y <= building.y + 1.3) {
         return building;
       }
@@ -1329,7 +2040,7 @@
     removed.push(target);
     if (target.type === "platform") {
       for (const building of game.buildings) {
-        if (building.type === "tower" && building.supportId === target.id) {
+        if (building.supportId === target.id) {
           removed.push(building);
         }
       }
@@ -1460,6 +2171,22 @@
     }
   }
 
+  function spawnHealParticles(x, y) {
+    for (let i = 0; i < 6; i += 1) {
+      addParticle({
+        x: x + (Math.random() - 0.5) * 0.35,
+        y: y + (Math.random() - 0.5) * 0.4,
+        vx: (Math.random() - 0.5) * 1.5,
+        vy: 0.9 + Math.random() * 1.4,
+        life: 0.35 + Math.random() * 0.25,
+        maxLife: 0.6,
+        size: 0.025 + Math.random() * 0.02,
+        gravity: -2,
+        type: "dot",
+      });
+    }
+  }
+
   function spawnBuildStartParticles(x, y) {
     for (let i = 0; i < 4; i += 1) {
       addParticle({
@@ -1537,20 +2264,24 @@
     ctx.fillRect(0, 0, W, H);
 
     ctx.save();
-    ctx.transform(scale, 0, 0, -scale, W / 2 - camX * scale, H / 2);
+    ctx.transform(scale, 0, 0, -scale, W / 2 - camX * scale, H / 2 + camY * scale);
     drawGrid();
     drawAxes();
+    drawWorldBoundary();
     ctx.restore();
 
     drawCoordinateLabels();
 
     ctx.save();
-    ctx.transform(scale, 0, 0, -scale, W / 2 - camX * scale, H / 2);
+    ctx.transform(scale, 0, 0, -scale, W / 2 - camX * scale, H / 2 + camY * scale);
     drawPortals();
     drawPlatforms();
+    drawHealers();
+    drawTowerPaths();
     drawTowers();
     drawMonsters();
     drawBolts();
+    drawPathShots();
     drawGrapple();
     drawPlayer();
     drawParticles();
@@ -1563,10 +2294,9 @@
   }
 
   function drawGrid() {
-    const left = camX - HALF_VIEW;
-    const right = camX + HALF_VIEW;
-    const startX = Math.floor(left);
-    const endX = Math.ceil(right);
+    const view = viewBounds();
+    const startX = Math.floor(view.left);
+    const endX = Math.ceil(view.right);
 
     for (let x = startX; x <= endX; x += 1) {
       if (x === 0) continue;
@@ -1574,42 +2304,44 @@
       ctx.strokeStyle = major ? COLORS.gridMajor : COLORS.grid;
       ctx.lineWidth = px(major ? 1 : 0.8);
       ctx.beginPath();
-      ctx.moveTo(x, -HALF_VIEW);
-      ctx.lineTo(x, HALF_VIEW);
+      ctx.moveTo(x, view.bottom);
+      ctx.lineTo(x, view.top);
       ctx.stroke();
     }
 
-    for (let y = -HALF_VIEW; y <= HALF_VIEW; y += 1) {
+    for (let y = Math.floor(view.bottom); y <= Math.ceil(view.top); y += 1) {
       if (y === 0) continue;
       const major = y % 4 === 0;
       ctx.strokeStyle = major ? COLORS.gridMajor : COLORS.grid;
       ctx.lineWidth = px(major ? 1 : 0.8);
       ctx.beginPath();
-      ctx.moveTo(left, y);
-      ctx.lineTo(right, y);
+      ctx.moveTo(view.left, y);
+      ctx.lineTo(view.right, y);
       ctx.stroke();
     }
   }
 
   function drawAxes() {
+    const view = viewBounds();
+
     // Red x-axis
     ctx.strokeStyle = COLORS.red;
     ctx.lineWidth = px(2.15);
     ctx.lineCap = "butt";
     ctx.beginPath();
-    ctx.moveTo(camX - HALF_VIEW, 0);
-    ctx.lineTo(camX + HALF_VIEW, 0);
+    ctx.moveTo(view.left, 0);
+    ctx.lineTo(view.right, 0);
     ctx.stroke();
 
     // Blue y-axis
     ctx.strokeStyle = COLORS.blue;
     ctx.beginPath();
-    ctx.moveTo(0, -HALF_VIEW);
-    ctx.lineTo(0, HALF_VIEW);
+    ctx.moveTo(0, view.bottom);
+    ctx.lineTo(0, view.top);
     ctx.stroke();
 
     ctx.fillStyle = COLORS.red;
-    const arrowX = camX + HALF_VIEW - 0.18;
+    const arrowX = view.right - 0.18;
     ctx.beginPath();
     ctx.moveTo(arrowX + 0.18, 0);
     ctx.lineTo(arrowX - 0.12, 0.16);
@@ -1618,7 +2350,7 @@
     ctx.fill();
 
     ctx.fillStyle = COLORS.blue;
-    const arrowY = HALF_VIEW - 0.18;
+    const arrowY = view.top - 0.18;
     ctx.beginPath();
     ctx.moveTo(0, arrowY + 0.18);
     ctx.lineTo(-0.16, arrowY - 0.12);
@@ -1629,7 +2361,7 @@
     // Small ticks
     ctx.strokeStyle = "rgba(11,11,11,0.16)";
     ctx.lineWidth = px(1);
-    for (let x = Math.floor(camX - HALF_VIEW); x <= Math.ceil(camX + HALF_VIEW); x += 1) {
+    for (let x = Math.floor(view.left); x <= Math.ceil(view.right); x += 1) {
       if (x === 0) continue;
       const size = x % 2 === 0 ? 0.1 : 0.055;
       ctx.beginPath();
@@ -1637,7 +2369,7 @@
       ctx.lineTo(x, size);
       ctx.stroke();
     }
-    for (let y = -HALF_VIEW; y <= HALF_VIEW; y += 1) {
+    for (let y = Math.floor(view.bottom); y <= Math.ceil(view.top); y += 1) {
       if (y === 0) continue;
       const size = y % 2 === 0 ? 0.1 : 0.055;
       ctx.beginPath();
@@ -1647,43 +2379,63 @@
     }
   }
 
+  function drawWorldBoundary() {
+    ctx.save();
+    ctx.strokeStyle = "rgba(11,11,11,0.11)";
+    ctx.lineWidth = px(1);
+    ctx.setLineDash([px(4), px(5)]);
+    ctx.strokeRect(WORLD_LEFT, WORLD_BOTTOM, WORLD_RIGHT - WORLD_LEFT, WORLD_TOP - WORLD_BOTTOM);
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
   function drawCoordinateLabels() {
+    const view = viewBounds();
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     ctx.fillStyle = "#b8b4aa";
     ctx.font = "8px " + getComputedStyle(document.body).fontFamily;
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
 
-    const start = Math.ceil((camX - HALF_VIEW) / 2) * 2;
-    const end = camX + HALF_VIEW;
-    for (let x = start; x <= end; x += 2) {
-      if (x === 0) continue;
-      const screen = worldToScreen(x, 0);
-      if (screen.x < 18 || screen.x > W - 18) continue;
-      ctx.fillText(String(x), screen.x, screen.y + 10);
+    const xAxis = worldToScreen(0, 0);
+    if (xAxis.y > 14 && xAxis.y < H - 10) {
+      const start = Math.ceil(view.left / 2) * 2;
+      for (let x = start; x <= view.right; x += 2) {
+        if (x === 0) continue;
+        const screen = worldToScreen(x, 0);
+        if (screen.x < 18 || screen.x > W - 18) continue;
+        ctx.fillText(String(x), screen.x, screen.y + 10);
+      }
     }
 
-    ctx.textAlign = "right";
-    ctx.textBaseline = "middle";
     const axisX = worldToScreen(0, 0).x;
-    for (let y = -HALF_VIEW + 2; y <= HALF_VIEW - 2; y += 2) {
-      if (y === 0) continue;
-      const screen = worldToScreen(0, y);
-      if (screen.y < 26 || screen.y > H - 20) continue;
-      ctx.fillText(String(y), axisX - 9, screen.y);
+    if (axisX > -10 && axisX < W + 10) {
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      const startY = Math.ceil(view.bottom / 2) * 2;
+      for (let y = startY; y <= view.top; y += 2) {
+        if (y === 0) continue;
+        const screen = worldToScreen(0, y);
+        if (screen.y < 26 || screen.y > H - 20) continue;
+        ctx.fillText(String(y), axisX - 9, screen.y);
+      }
     }
 
     // Axis letters
     ctx.font = 'italic 13px "Times New Roman", serif';
-    ctx.fillStyle = COLORS.red;
-    ctx.textAlign = "right";
-    ctx.textBaseline = "bottom";
-    ctx.fillText("x", W - 10, H / 2 - 8);
+    if (xAxis.y > 0 && xAxis.y < H) {
+      ctx.fillStyle = COLORS.red;
+      ctx.textAlign = "right";
+      ctx.textBaseline = "bottom";
+      ctx.fillText("x", W - 10, xAxis.y - 8);
+    }
 
-    ctx.fillStyle = COLORS.blue;
-    ctx.textAlign = "left";
-    ctx.textBaseline = "top";
-    ctx.fillText("y", axisX + 9, 14);
+    if (axisX > 0 && axisX < W) {
+      ctx.fillStyle = COLORS.blue;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillText("y", axisX + 9, 14);
+    }
   }
 
   function drawPortals() {
@@ -1745,6 +2497,118 @@
     ctx.setLineDash([]);
     drawProgressBar(x, y - 0.28, progress);
     ctx.restore();
+  }
+
+  function drawHealers() {
+    const view = viewBounds();
+    for (const building of game.buildings) {
+      if (building.type !== "healer") continue;
+      if (!building.built) {
+        drawConstructionHealer(building);
+        continue;
+      }
+
+      if (building.configured) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(11,11,11,0.10)";
+        ctx.lineWidth = px(1);
+        ctx.setLineDash([px(3), px(5)]);
+        ctx.beginPath();
+        ctx.moveTo(building.threshold, view.bottom);
+        ctx.lineTo(building.threshold, view.top);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
+
+      if (building.pulse > 0) {
+        const radius = lerp(1.1, 4.2, 1 - building.pulse);
+        ctx.save();
+        ctx.strokeStyle = `rgba(11,11,11,${0.22 * building.pulse})`;
+        ctx.lineWidth = px(1);
+        ctx.beginPath();
+        ctx.arc(building.x, building.y + HEALER_H / 2, radius, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      const left = building.x - HEALER_W / 2;
+      const bottom = building.y;
+      ctx.fillStyle = COLORS.white;
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = px(2);
+      ctx.beginPath();
+      ctx.rect(left, bottom, HEALER_W, HEALER_H);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = "rgba(11,11,11,0.22)";
+      ctx.lineWidth = px(1);
+      ctx.beginPath();
+      ctx.moveTo(left, bottom + 0.34);
+      ctx.lineTo(left + HEALER_W, bottom + 0.34);
+      ctx.stroke();
+
+      ctx.strokeStyle = building.configured ? COLORS.ink : "rgba(11,11,11,0.34)";
+      ctx.lineWidth = px(3);
+      ctx.beginPath();
+      ctx.moveTo(building.x, bottom + 0.78);
+      ctx.lineTo(building.x, bottom + 1.62);
+      ctx.moveTo(building.x - 0.42, bottom + 1.2);
+      ctx.lineTo(building.x + 0.42, bottom + 1.2);
+      ctx.stroke();
+    }
+  }
+
+  function drawConstructionHealer(building) {
+    const left = building.x - HEALER_W / 2;
+    const bottom = building.y;
+    ctx.save();
+    ctx.fillStyle = "rgba(255,255,255,0.45)";
+    ctx.strokeStyle = "rgba(11,11,11,0.45)";
+    ctx.lineWidth = px(1);
+    ctx.setLineDash([px(3), px(3)]);
+    ctx.beginPath();
+    ctx.rect(left, bottom, HEALER_W, HEALER_H);
+    ctx.fill();
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = "rgba(11,11,11,0.3)";
+    ctx.beginPath();
+    ctx.moveTo(left + 0.25, bottom + 0.25);
+    ctx.lineTo(left + HEALER_W - 0.25, bottom + HEALER_H - 0.25);
+    ctx.moveTo(left + HEALER_W - 0.25, bottom + 0.25);
+    ctx.lineTo(left + 0.25, bottom + HEALER_H - 0.25);
+    ctx.stroke();
+    drawProgressBar(building.x, bottom + HEALER_H + 0.18, building.progress);
+    ctx.restore();
+  }
+
+  function drawTowerPaths() {
+    for (const building of game.buildings) {
+      if (building.type !== "tower" || !building.built || !building.configured) continue;
+      ctx.save();
+      ctx.strokeStyle = "rgba(11,11,11,0.16)";
+      ctx.lineWidth = px(1);
+      ctx.setLineDash([px(2), px(4)]);
+      ctx.beginPath();
+      let started = false;
+      for (let i = 0; i <= 260; i += 1) {
+        const x = building.x + building.direction * i * 0.16;
+        if (x < WORLD_LEFT || x > WORLD_RIGHT) break;
+        const y = building.equationFn(x);
+        if (!Number.isFinite(y) || y < 0 || y > WORLD_TOP + 1) break;
+        if (!started) {
+          ctx.moveTo(x, y);
+          started = true;
+        } else {
+          ctx.lineTo(x, y);
+        }
+      }
+      if (started) ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
   }
 
   function drawTowers() {
@@ -1835,14 +2699,14 @@
     ctx.restore();
   }
 
-  function drawCrossbowMechanism(x, y, angle, size, recoil) {
+  function drawCrossbowMechanism(x, y, angle, size, recoil, widthScale = 1) {
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(angle);
     const back = recoil * 0.06;
     ctx.strokeStyle = COLORS.ink;
     ctx.fillStyle = COLORS.ink;
-    ctx.lineWidth = px(1.3);
+    ctx.lineWidth = px(1.3) / widthScale;
     ctx.lineCap = "round";
 
     // Stock
@@ -1860,7 +2724,7 @@
     ctx.stroke();
 
     // String
-    ctx.lineWidth = px(0.8);
+    ctx.lineWidth = px(0.8) / widthScale;
     ctx.beginPath();
     ctx.moveTo(size * 0.53 + back, 0.19);
     ctx.lineTo(size * 0.3 + back, 0);
@@ -1868,7 +2732,7 @@
     ctx.stroke();
 
     // Bolt
-    ctx.lineWidth = px(1);
+    ctx.lineWidth = px(1) / widthScale;
     ctx.beginPath();
     ctx.moveTo(size * 0.22 + back, 0);
     ctx.lineTo(size * 0.74 + back, 0);
@@ -1903,31 +2767,60 @@
     for (const monster of game.monsters) {
       if (monster.dead) continue;
       const scaleIn = smoothstep(clamp(monster.spawnT, 0, 1));
-      const r = monster.r * (0.42 + 0.58 * scaleIn);
+      const drawScale = 0.42 + 0.58 * scaleIn;
       ctx.save();
       ctx.translate(monster.x, monster.y);
+      ctx.scale(drawScale, drawScale);
       ctx.fillStyle = "#000";
-      ctx.beginPath();
-      ctx.arc(0, 0, r, 0, Math.PI * 2);
-      ctx.fill();
 
-      // Five white pips are the HP.
+      if (monster.shape === "triangle") {
+        ctx.beginPath();
+        ctx.moveTo(0, monster.halfH);
+        ctx.lineTo(-monster.halfW, -monster.halfH);
+        ctx.lineTo(monster.halfW, -monster.halfH);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.arc(0, 0, monster.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
       if (scaleIn > 0.6) {
         ctx.fillStyle = "#fff";
-        const pipR = px(1.65);
-        for (let i = 0; i < monster.hp; i += 1) {
-          const offset = (i - (monster.hp - 1) / 2) * 0.105;
-          ctx.beginPath();
-          ctx.arc(offset, 0.015, pipR, 0, Math.PI * 2);
-          ctx.fill();
+        const pipR = px(1.55) / drawScale;
+        if (monster.shape === "triangle") {
+          for (let i = 0; i < monster.hp; i += 1) {
+            const row = Math.floor(i / 5);
+            const column = i % 5;
+            const x = (column - 2) * 0.19;
+            const y = -0.22 + row * 0.22;
+            ctx.beginPath();
+            ctx.arc(x, y, pipR, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else {
+          for (let i = 0; i < monster.hp; i += 1) {
+            const offset = (i - (monster.hp - 1) / 2) * 0.105;
+            ctx.beginPath();
+            ctx.arc(offset, 0.015, pipR, 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
       }
 
       if (monster.flash > 0.02) {
         ctx.strokeStyle = `rgba(255,255,255,${0.5 * monster.flash})`;
-        ctx.lineWidth = px(1.5);
+        ctx.lineWidth = px(1.5) / drawScale;
         ctx.beginPath();
-        ctx.arc(0, 0, r + 0.075, 0, Math.PI * 2);
+        if (monster.shape === "triangle") {
+          ctx.moveTo(0, monster.halfH + 0.07);
+          ctx.lineTo(-monster.halfW - 0.06, -monster.halfH - 0.07);
+          ctx.lineTo(monster.halfW + 0.06, -monster.halfH - 0.07);
+          ctx.closePath();
+        } else {
+          ctx.arc(0, 0, monster.r + 0.075, 0, Math.PI * 2);
+        }
         ctx.stroke();
       }
       ctx.restore();
@@ -1961,13 +2854,30 @@
     }
   }
 
+  function drawPathShots() {
+    ctx.strokeStyle = COLORS.ink;
+    ctx.fillStyle = COLORS.ink;
+    ctx.lineCap = "round";
+    for (const shot of game.pathShots) {
+      if (shot.dead) continue;
+      ctx.lineWidth = px(1.7);
+      ctx.beginPath();
+      ctx.moveTo(shot.prevX, shot.prevY);
+      ctx.lineTo(shot.x, shot.y);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(shot.x, shot.y, px(1.4), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
   function drawGrapple() {
     const grapple = player.grapple;
     if (!grapple) return;
     const endX = grapple.tipX;
     const endY = grapple.tipY;
     const startX = player.x;
-    const startY = player.y + 0.08;
+    const startY = player.y + 0.04;
 
     ctx.strokeStyle = COLORS.ink;
     ctx.lineWidth = px(1.15);
@@ -2005,11 +2915,12 @@
     ctx.save();
     ctx.globalAlpha = blink ? 0.42 : 1;
     ctx.translate(p.x, p.y + bob);
+    ctx.scale(PLAYER_DRAW_SCALE, PLAYER_DRAW_SCALE);
 
     // A white cursor icon with a black outline — the character itself.
     ctx.fillStyle = COLORS.white;
     ctx.strokeStyle = COLORS.ink;
-    ctx.lineWidth = px(2.15);
+    ctx.lineWidth = px(2.15) / PLAYER_DRAW_SCALE;
     ctx.lineJoin = "round";
     ctx.beginPath();
     ctx.moveTo(-0.34, 0.58);
@@ -2023,13 +2934,13 @@
     ctx.fill();
     ctx.stroke();
 
-    drawCrossbowMechanism(0.02, 0, p.aimAngle, 1.18, p.recoil);
+    drawCrossbowMechanism(0.02, 0, p.aimAngle, 1.18, p.recoil, PLAYER_DRAW_SCALE);
 
     if (p.muzzle > 0) {
       ctx.save();
       ctx.rotate(p.aimAngle);
       ctx.strokeStyle = `rgba(11,11,11,${p.muzzle / 0.075})`;
-      ctx.lineWidth = px(1.4);
+      ctx.lineWidth = px(1.4) / PLAYER_DRAW_SCALE;
       ctx.beginPath();
       ctx.moveTo(1.15, 0);
       ctx.lineTo(1.32, 0.08);
@@ -2109,6 +3020,26 @@
       ctx.moveTo(preview.x - 0.5, preview.y + 0.08);
       ctx.lineTo(preview.x + 0.5, preview.y + 0.08);
       ctx.stroke();
+    } else if (preview.tool === "healer") {
+      const base = preview.y;
+      if (preview.support) {
+        ctx.strokeStyle = color;
+        ctx.fillStyle = "rgba(255,255,255,0.42)";
+        ctx.lineWidth = px(1.2);
+        ctx.setLineDash([px(4), px(3)]);
+        ctx.beginPath();
+        ctx.rect(preview.x - HEALER_W / 2, base, HEALER_W, HEALER_H);
+        ctx.fill();
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.lineWidth = px(2);
+        ctx.beginPath();
+        ctx.moveTo(preview.x, base + 0.72);
+        ctx.lineTo(preview.x, base + 1.5);
+        ctx.moveTo(preview.x - 0.42, base + 1.11);
+        ctx.lineTo(preview.x + 0.42, base + 1.11);
+        ctx.stroke();
+      }
     } else {
       const base = preview.y;
       if (preview.support) {
@@ -2119,17 +3050,6 @@
         ctx.rect(preview.x - 0.5, base, 1, 1.0);
         ctx.stroke();
         ctx.setLineDash([]);
-
-        if (valid) {
-          ctx.globalAlpha = 0.14;
-          ctx.strokeStyle = color;
-          ctx.setLineDash([px(2), px(4)]);
-          ctx.beginPath();
-          ctx.arc(preview.x, base + 1.04, TOWER_RANGE, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.setLineDash([]);
-          ctx.globalAlpha = 0.88;
-        }
       }
       drawTowerGhost(preview.x, base, color);
     }
@@ -2166,6 +3086,8 @@
     ctx.setLineDash([px(4), px(3)]);
     if (building.type === "platform") {
       ctx.strokeRect(building.x - 0.52, building.y - 0.18, 1.04, 0.25);
+    } else if (building.type === "healer") {
+      ctx.strokeRect(building.x - HEALER_W / 2, building.y, HEALER_W, HEALER_H);
     } else {
       ctx.strokeRect(building.x - 0.48, building.y, 0.96, 1.25);
     }
@@ -2258,23 +3180,45 @@
           wave: game.wave,
           points: game.points,
           hp: game.hp,
-          player: { x: player.x, y: player.y, grounded: player.grounded, grapple: Boolean(player.grapple) },
-          monsters: game.monsters.map((m) => ({ x: m.x, y: m.y, hp: m.hp })),
+          player: {
+            x: player.x,
+            y: player.y,
+            grounded: player.grounded,
+            grapple: Boolean(player.grapple),
+            grappleMode: player.grapple ? player.grapple.mode : null,
+          },
+          monsters: game.monsters.map((m) => ({
+            x: m.x,
+            y: m.y,
+            hp: m.hp,
+            shape: m.shape,
+            reward: m.reward,
+          })),
           buildings: game.buildings.map((b) => ({
+            id: b.id,
             type: b.type,
             x: b.x,
             y: b.y,
             built: b.built,
             progress: b.progress,
             supportId: b.supportId,
+            configured: Boolean(b.configured),
+            threshold: b.threshold,
+            healTimer: b.healTimer,
+            equationSource: b.equationSource,
+            direction: b.direction,
           })),
           bolts: game.bolts.length,
+          pathShots: game.pathShots.length,
           portalTimer: game.portalTimer,
           portalOpenT: game.portalOpenT,
           portalAmount: game.portalAmount,
           buildMode: game.build.active,
           tool: game.build.tool,
+          configOpen: Boolean(game.config),
+          configQueue: game.configQueue.slice(),
           camera: camX,
+          cameraY: camY,
         };
       },
       grantPoints(amount) {
@@ -2296,6 +3240,31 @@
         player.y = clamp(y, player.halfH, WORLD_TOP - player.halfH);
         player.vx = 0;
         player.vy = 0;
+      },
+      setWave(wave) {
+        game.wave = Math.max(0, Math.floor(wave));
+        syncWave(false);
+      },
+      setHp(hp) {
+        game.hp = clamp(Math.floor(hp), 0, MAX_HP);
+        syncHealth();
+      },
+      spawnEnemy(kind, side = 1) {
+        spawnMonster(side >= 0 ? 1 : -1, kind === "triangle" ? "triangle" : "circle");
+      },
+      spawnEnemyAt(kind, x, y) {
+        spawnMonster(1, kind === "triangle" ? "triangle" : "circle");
+        const monster = game.monsters[game.monsters.length - 1];
+        if (monster) {
+          monster.x = x;
+          monster.y = y;
+          monster.spawnT = 1;
+        }
+      },
+      setHealerTimers(seconds) {
+        for (const building of game.buildings) {
+          if (building.type === "healer") building.healTimer = seconds;
+        }
       },
       damagePlayer(amount) {
         for (let i = 0; i < amount && !game.gameOver; i += 1) {
