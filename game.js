@@ -1,2730 +1,2318 @@
 (() => {
   "use strict";
 
-  /* ================================================================ */
-  /*  config                                                           */
-  /* ================================================================ */
+  /* --------------------------------------------------------------------------
+     AXIS —a minimal Cartesian defense game.
+     World units are Cartesian: +x right, +y up. The view is a fixed 16 × 16
+     square at the start; the camera pans only near the two portals.
+     -------------------------------------------------------------------------- */
 
-  const CONFIG = {
-    WORLD_W: 3000,
-    CENTER: 1500,
-    PORTAL_L: 228,
-    PORTAL_R: 2772,
-    FIRST_WAVE: 5,
-    WAVE_EVERY: 20,
-    CORE_MAX: 10,
-    PLAYER_SPEED: 245,
-    PLAYER_ACCEL: 2050,
-    PLAYER_DECEL: 2550,
-    PLAYER_W: 14,
-    PLAYER_H: 38,
-    JUMP_SPEED: 360,
-    GRAVITY: 1050,
-    ATTACK_INTERVAL: 1,
-    ATTACK_RANGE: 470,
-    BOLT_SPEED: 1000,
-    SLIME_RADIUS: 10.5,
-    SLIME_HP: 5,
-    SLIME_SPEED: 27,
-    RIFT_RADIUS: 78,
-    RIFT_STAND_OFFSET: 56,
-    PORTAL_HEIGHT: 72,
-    RIFT_HEIGHT: 110,
-    TRANSITION_TIME: 2.2,
-    PAD_OFFSETS: [-390, -225, 225, 390],
-    PAD_TOP: 34,
-    TOWER_COST: 400,
-    TOWER_REFUND_RATE: 0.25,
-    TOWER_RANGE: 390,
-    TOWER_INTERVAL: 1.25,
-    TOWER_DAMAGE: 1,
-    TOWER_W: 20,
-    TOWER_H: 32,
-    GRAPPLE_RANGE: 620,
-    GRAPPLE_PLATFORM_REACH: 360,
-    GRAPPLE_SPEED: 1100,
-    GRAPPLE_COOLDOWN: 0.9,
-  };
+  const canvas = document.getElementById("field");
+  const ctx = canvas.getContext("2d");
+  const stage = document.getElementById("stage");
+  const waveValueEl = document.getElementById("waveValue");
+  const waveClockEl = document.getElementById("waveClock");
+  const pointsValueEl = document.getElementById("pointsValue");
+  const pointsEl = document.querySelector(".points");
+  const healthPipsEl = document.getElementById("healthPips");
+  const buildBar = document.getElementById("buildBar");
+  const controlHint = document.getElementById("controlHint");
+  const gameOverEl = document.getElementById("gameOver");
+  const finalWaveEl = document.getElementById("finalWave");
+  const finalPointsEl = document.getElementById("finalPoints");
+  const restartBtn = document.getElementById("restartBtn");
+  const toolButtons = Array.from(document.querySelectorAll(".build-tool"));
 
-  const C = {
-    bg: "#f2f1ec",
+  /* Constants */
+  const VIEW_SIZE = 16;
+  const HALF_VIEW = VIEW_SIZE / 2;
+  const WORLD_LEFT = -11;
+  const WORLD_RIGHT = 11;
+  const WORLD_TOP = 7.15;
+  const START_POINTS = 500;
+  const MAX_HP = 10;
+
+  const PLAYER_HW = 0.38;
+  const PLAYER_HH = 0.52;
+  const MOVE_SPEED = 4.6;
+  const GRAVITY = -29;
+  const JUMP_SPEED = 11.6;
+
+  const FIRE_INTERVAL = 1;
+  const BOLT_SPEED = 24;
+  const BOLT_LIFE = 2.2;
+  const GRAPPLE_RANGE = 7.5;
+  const GRAPPLE_SPEED = 38;
+  const GRAPPLE_PULL_SPEED = 22;
+
+  const PORTAL_X = 10;
+  const PORTAL_PERIOD = 20;
+  const PORTAL_OPEN_TIME = 2.8;
+  const PORTAL_VISIBLE_WIDTH = 1.16;
+  const PORTAL_HEIGHT = 2.25;
+
+  const MONSTER_HP = 5;
+  const MONSTER_R = 0.43;
+  const MONSTER_REWARD = 100;
+  const MONSTER_WAVE_CAP = 5;
+
+  const COST = { tower: 400, platform: 50 };
+  const BUILD_MS = { tower: 2000, platform: 1000 };
+  const REFUND_RATE = 0.25;
+  const TOWER_RANGE = 7.2;
+  const TOWER_DAMAGE = 1;
+  const TOWER_FIRE_INTERVAL = 1;
+
+  const COLORS = {
     ink: "#0b0b0b",
-    muted: "#706e66",
-    red: "#e23b2e",
-    blue: "#2f55d9",
+    red: "#dc3f31",
+    blue: "#2d5bd1",
+    grid: "#efede7",
+    gridMajor: "#e7e4dc",
+    muted: "#aaa69c",
+    faint: "#d8d4c9",
+    white: "#ffffff",
   };
 
-  const TAU = Math.PI * 2;
-  const FIXED_DT = 1 / 60;
-  const SANS = '"Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif';
-  const MONO = '"Cascadia Mono", "SFMono-Regular", "Roboto Mono", "Courier New", monospace';
-
-  /* ================================================================ */
-  /*  helpers                                                          */
-  /* ================================================================ */
-
-  const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
-  const lerp = (a, b, t) => a + (b - a) * t;
-  const pad = (n, len = 2) => String(Math.max(0, Math.floor(n))).padStart(len, "0");
-  const easeOutCubic = (t) => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
-  const easeInOutCubic = (t) => {
-    t = clamp(t, 0, 1);
-    return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-  };
-
-  function rgba(hex, alpha) {
-    const v = parseInt(hex.slice(1), 16);
-    return `rgba(${(v >> 16) & 255},${(v >> 8) & 255},${v & 255},${alpha})`;
-  }
-
-  function formatClock(seconds) {
-    const s = Math.max(0, Math.ceil(seconds));
-    return `${pad(Math.floor(s / 60))}:${pad(s % 60)}`;
-  }
-
-  function storageRead(key, fallback) {
-    try {
-      const v = window.localStorage.getItem(key);
-      return v === null ? fallback : v;
-    } catch (_) {
-      return fallback;
-    }
-  }
-
-  function storageWrite(key, value) {
-    try {
-      window.localStorage.setItem(key, String(value));
-    } catch (_) {
-      /* file scheme / privacy mode */
-    }
-  }
-
-  function laneColor(lane) {
-    return lane === "blue" ? C.blue : C.red;
-  }
-
-  function otherLane(lane) {
-    return lane === "blue" ? "red" : "blue";
-  }
-
-  function laneName(lane) {
-    return lane === "blue" ? "蓝轴" : "红轴";
-  }
-
-  function laneMode(lane) {
-    return lane === "blue" ? "经济" : "战斗";
-  }
-
-  /* ================================================================ */
-  /*  dom                                                              */
-  /* ================================================================ */
-
-  const $ = (selector, root = document) => root.querySelector(selector);
-
-  const ui = {
-    app: $("#app"),
-    stage: $("#stage"),
-    waveNo: $("#waveNo"),
-    waveStatus: $("#waveStatus"),
-    countdown: $("#countdown"),
-    waveFill: $("#waveFill"),
-    axisLabel: $("#axisLabel"),
-    axisMode: $("#axisMode"),
-    integrity: $("#integrity"),
-    coreNum: $("#coreNum"),
-    score: $("#score"),
-    mobileScore: $("#mobileScore"),
-    best: $("#best"),
-    towerCount: $("#towerCount"),
-    chargeFill: $("#chargeFill"),
-    weaponState: $("#weaponState"),
-    threatBadge: $("#threatBadge"),
-    threatText: $("#threatText"),
-    announce: $("#announce"),
-    announceKicker: $("#announceKicker"),
-    announceTitle: $("#announceTitle"),
-    announceSub: $("#announceSub"),
-    toast: $("#toast"),
-    toastText: $("#toastText"),
-    riftPrompt: $("#riftPrompt"),
-    riftKey: $("#riftKey"),
-    riftMain: $("#riftMain"),
-    riftSub: $("#riftSub"),
-    gameoverOverlay: $("#gameoverOverlay"),
-    pauseOverlay: $("#pauseOverlay"),
-    helpOverlay: $("#helpOverlay"),
-    finalWave: $("#finalWave"),
-    finalKills: $("#finalKills"),
-    finalScore: $("#finalScore"),
-    audioBtn: $("#audioBtn"),
-    pauseBtn: $("#pauseBtn"),
-    helpBtn: $("#helpBtn"),
-    restartBtn: $("#restartBtn"),
-    resumeBtn: $("#resumeBtn"),
-    closeHelpBtn: $("#closeHelpBtn"),
-    helpStartBtn: $("#helpStartBtn"),
-    touchLeft: $("#touchLeft"),
-    touchRight: $("#touchRight"),
-    touchJump: $("#touchJump"),
-    touchGrapple: $("#touchGrapple"),
-    touchRift: $("#touchRift"),
-    deployOverlay: $("#deployOverlay"),
-    deployNode: $("#deployNode"),
-    deployPoints: $("#deployPoints"),
-    deployMessage: $("#deployMessage"),
-    buildTowerBtn: $("#buildTowerBtn"),
-    cancelDeployBtn: $("#cancelDeployBtn"),
-    closeDeployBtn: $("#closeDeployBtn"),
-    removeOverlay: $("#removeOverlay"),
-    removeNode: $("#removeNode"),
-    removeRefund: $("#removeRefund"),
-    confirmRemoveBtn: $("#confirmRemoveBtn"),
-    cancelRemoveBtn: $("#cancelRemoveBtn"),
-    closeRemoveBtn: $("#closeRemoveBtn"),
-    screenFlash: $("#screenFlash"),
-  };
-
-  const ctx = ui.stage.getContext("2d");
-
-  /* ================================================================ */
-  /*  view                                                             */
-  /* ================================================================ */
-
-  let W = 0;
-  let H = 0;
+  /* View state */
+  let W = 1;
+  let H = 1;
   let DPR = 1;
-  let zoom = 1;
-  let viewW = 0;
-  let viewH = 0;
-  let groundY = 0;
-  let groundScreenY = 0;
+  let scale = 1;
+  let camX = 0;
+  let camTarget = 0;
 
-  const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const coarsePointer = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+  /* Runtime state */
+  let game;
+  let player;
+  let lastTimestamp = 0;
+  let debugEnabled = false;
 
-  function resizeStage() {
-    const rect = ui.stage.getBoundingClientRect();
+  const keys = new Set();
+  const mouse = { sx: 0, sy: 0, inside: false };
+
+  /* --------------------------------------------------------------------------
+     Setup
+     -------------------------------------------------------------------------- */
+
+  buildHealthPips();
+  bindEvents();
+  resize();
+  if ("ResizeObserver" in window) {
+    new ResizeObserver(resize).observe(stage);
+  } else {
+    window.addEventListener("resize", resize);
+  }
+  resetGame();
+  requestAnimationFrame(frame);
+
+  function buildHealthPips() {
+    healthPipsEl.innerHTML = "";
+    for (let i = 0; i < MAX_HP; i += 1) {
+      const pip = document.createElement("i");
+      healthPipsEl.appendChild(pip);
+    }
+  }
+
+  function resize() {
+    const rect = canvas.getBoundingClientRect();
     W = Math.max(1, rect.width);
     H = Math.max(1, rect.height);
-    DPR = Math.min(2, window.devicePixelRatio || 1);
+    DPR = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    canvas.width = Math.round(W * DPR);
+    canvas.height = Math.round(H * DPR);
+    scale = Math.min(W, H) / VIEW_SIZE;
+  }
 
-    ui.stage.width = Math.round(W * DPR);
-    ui.stage.height = Math.round(H * DPR);
+  function resetGame() {
+    game = {
+      wave: 0,
+      points: START_POINTS,
+      hp: MAX_HP,
+      time: 0,
+      portalTimer: PORTAL_PERIOD,
+      portalOpenT: 0,
+      portalAmount: 0,
+      spawnClock: 0,
+      spawnPlan: [],
+      monsters: [],
+      bolts: [],
+      particles: [],
+      texts: [],
+      buildings: [],
+      nextBuildingId: 1,
+      kills: 0,
+      gameOver: false,
+      build: {
+        active: false,
+        tool: "platform",
+      },
+    };
 
-    const baseZoom = Math.max(W / CONFIG.WORLD_W, Math.min(W / 1580, 0.92));
-    zoom = clamp(baseZoom, 0.7, 2.6);
-    viewW = W / zoom;
-    viewH = H / zoom;
-    groundY = viewH * 0.78;
-    groundScreenY = H * 0.78;
+    player = {
+      x: 0,
+      y: PLAYER_HH,
+      vx: 0,
+      vy: 0,
+      kbx: 0,
+      kby: 0,
+      halfW: PLAYER_HW,
+      halfH: PLAYER_HH,
+      grounded: true,
+      onPlatform: null,
+      dropTimer: 0,
+      invuln: 0,
+      fireTimer: 0.35,
+      recoil: 0,
+      muzzle: 0,
+      aimAngle: -0.15,
+      facing: 1,
+      grapple: null,
+      grappleCd: 0,
+      bob: 0,
+    };
 
-    if (game) {
-      game.camera.x = clamp(game.camera.x, 0, Math.max(0, CONFIG.WORLD_W - viewW));
+    camX = 0;
+    camTarget = 0;
+    keys.clear();
+    gameOverEl.hidden = true;
+    document.body.classList.remove("is-building");
+    buildBar.hidden = true;
+    controlHint.hidden = false;
+
+    selectTool("platform", false);
+    syncHealth();
+    syncPoints(false);
+    syncWave(false);
+    syncBuildAffordability();
+    updateClock(true);
+  }
+
+  function bindEvents() {
+    window.addEventListener("keydown", onKeyDown, { passive: false });
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", () => keys.clear());
+    document.addEventListener("contextmenu", (event) => event.preventDefault());
+
+    canvas.addEventListener("pointermove", onPointerMove);
+    canvas.addEventListener("pointerenter", onPointerMove);
+    canvas.addEventListener("pointerleave", () => {
+      mouse.inside = false;
+    });
+    canvas.addEventListener("pointerdown", onPointerDown);
+    canvas.addEventListener("pointerup", () => {
+      /* reserved */
+    });
+
+    restartBtn.addEventListener("click", () => {
+      resetGame();
+      restartBtn.blur();
+    });
+
+    for (const button of toolButtons) {
+      button.addEventListener("click", () => {
+        if (!game.build.active) return;
+        selectTool(button.dataset.tool, true);
+        button.blur();
+      });
     }
   }
 
-  function cameraTargetX() {
-    if (!game) return 0;
-    const p = game.player;
-    const lead = p.facing * Math.min(44, Math.abs(p.vx) * 0.16);
-    const follow = p.x - viewW / 2 + lead;
-    const centered = CONFIG.CENTER - viewW / 2;
-    const proximity = 1 - clamp((Math.abs(p.x - CONFIG.CENTER) - 60) / 280, 0, 1);
-    const desired = lerp(follow, centered, proximity * 0.82);
-    return clamp(desired, 0, Math.max(0, CONFIG.WORLD_W - viewW));
+  function onPointerMove(event) {
+    const rect = canvas.getBoundingClientRect();
+    mouse.sx = event.clientX - rect.left;
+    mouse.sy = event.clientY - rect.top;
+    mouse.inside = true;
   }
 
-  function snapCamera() {
+  function onPointerDown(event) {
     if (!game) return;
-    game.camera.x = cameraTargetX();
+    const rect = canvas.getBoundingClientRect();
+    mouse.sx = event.clientX - rect.left;
+    mouse.sy = event.clientY - rect.top;
+    mouse.inside = true;
+
+    if (event.button === 2) {
+      event.preventDefault();
+      toggleBuildMode();
+      return;
+    }
+
+    if (event.button === 0 && game.build.active && !game.gameOver) {
+      const point = mouseWorld();
+      applyBuildAction(point.x, point.y);
+    }
+  }
+
+  function onKeyDown(event) {
+    if (!game) return;
+
+    if (event.code === "KeyR" && game.gameOver) {
+      event.preventDefault();
+      resetGame();
+      return;
+    }
+
+    if (game.gameOver) return;
+
+    if (event.code === "Escape" && game.build.active) {
+      event.preventDefault();
+      exitBuildMode();
+      return;
+    }
+
+    if (game.build.active) {
+      if (event.code === "Digit1") {
+        event.preventDefault();
+        selectTool("tower", true);
+      } else if (event.code === "Digit2") {
+        event.preventDefault();
+        selectTool("platform", true);
+      } else if (event.code === "Digit3") {
+        event.preventDefault();
+        selectTool("demolish", true);
+      } else if (event.code === "KeyE" || event.code === "Space") {
+        event.preventDefault();
+      }
+      return;
+    }
+
+    if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.code)) {
+      event.preventDefault();
+    }
+
+    if (event.code === "KeyA" || event.code === "KeyD" || event.code === "ArrowLeft" || event.code === "ArrowRight") {
+      keys.add(event.code);
+    }
+
+    if (event.code === "KeyE" && !event.repeat) {
+      toggleGrapple();
+    }
+
+    if (event.code === "Space" && !event.repeat) {
+      if (player.grounded || player.onPlatform) {
+        player.vy = JUMP_SPEED;
+        player.grounded = false;
+        player.onPlatform = null;
+        player.dropTimer = 0;
+      }
+    }
+
+    if (event.code === "KeyS" && !event.repeat && player.onPlatform && !player.grapple) {
+      player.dropTimer = 0.34;
+      player.onPlatform = null;
+      player.grounded = false;
+      player.y -= 0.035;
+      player.vy = -0.6;
+    }
+  }
+
+  function onKeyUp(event) {
+    keys.delete(event.code);
+  }
+
+  function toggleBuildMode() {
+    if (game.gameOver) return;
+    if (game.build.active) exitBuildMode();
+    else enterBuildMode();
+  }
+
+  function enterBuildMode() {
+    if (!game) return;
+    game.build.active = true;
+    keys.clear();
+    document.body.classList.add("is-building");
+    buildBar.hidden = false;
+    controlHint.hidden = true;
+    selectTool(game.build.tool, false);
+  }
+
+  function exitBuildMode() {
+    game.build.active = false;
+    document.body.classList.remove("is-building");
+    buildBar.hidden = true;
+    controlHint.hidden = false;
+  }
+
+  function selectTool(tool, withSound) {
+    if (!["tower", "platform", "demolish"].includes(tool)) return;
+    game.build.tool = tool;
+    for (const button of toolButtons) {
+      button.classList.toggle("is-active", button.dataset.tool === tool);
+    }
+    syncBuildAffordability();
+  }
+
+  /* --------------------------------------------------------------------------
+     HUD
+     -------------------------------------------------------------------------- */
+
+  function syncPoints(animate) {
+    const value = Math.max(0, Math.floor(game.points));
+    if (pointsValueEl.textContent !== String(value)) {
+      pointsValueEl.textContent = String(value);
+      if (animate) {
+        pointsEl.classList.remove("is-bump");
+        void pointsEl.offsetWidth;
+        pointsEl.classList.add("is-bump");
+        window.setTimeout(() => pointsEl.classList.remove("is-bump"), 260);
+      }
+    }
+    syncBuildAffordability();
+  }
+
+  function syncWave(animate) {
+    waveValueEl.textContent = String(game.wave).padStart(2, "0");
+    if (animate) {
+      waveValueEl.classList.remove("is-bump");
+      void waveValueEl.offsetWidth;
+      waveValueEl.classList.add("is-bump");
+      window.setTimeout(() => waveValueEl.classList.remove("is-bump"), 300);
+    }
+  }
+
+  function syncHealth() {
+    const pips = healthPipsEl.children;
+    for (let i = 0; i < pips.length; i += 1) {
+      pips[i].classList.toggle("is-lost", i >= game.hp);
+    }
+    healthPipsEl.setAttribute("aria-label", `生命值${Math.max(0, game.hp)} / ${MAX_HP}`);
+  }
+
+  function syncBuildAffordability() {
+    if (!game) return;
+    for (const button of toolButtons) {
+      const tool = button.dataset.tool;
+      if (tool === "demolish") {
+        button.classList.remove("is-poor");
+      } else {
+        button.classList.toggle("is-poor", game.points < COST[tool]);
+      }
+    }
+  }
+
+  function updateClock(force) {
+    const remaining = Math.max(0, Math.ceil(game.portalTimer));
+    const minutes = Math.floor(remaining / 60);
+    const seconds = remaining % 60;
+    const text = `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+    if (force || waveClockEl.textContent !== text) {
+      waveClockEl.textContent = text;
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+     Main loop
+     -------------------------------------------------------------------------- */
+
+  function frame(timestamp) {
+    if (!lastTimestamp) lastTimestamp = timestamp;
+    let dt = (timestamp - lastTimestamp) / 1000;
+    lastTimestamp = timestamp;
+    dt = Math.min(dt, 0.05);
+
+    tick(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+
+  function tick(dt) {
+    if (!game.gameOver) {
+      updateConstruction(performance.now());
+    }
+
+    if (!game.build.active && !game.gameOver) {
+      simulate(dt);
+      updateCamera(dt);
+    } else {
+      // Building continues on wall-clock time while the simulation is frozen.
+      // Let construction sparks and small feedback finish animating.
+      updateEffects(dt);
+    }
+
+    updateClock(false);
   }
 
   function updateCamera(dt) {
-    if (!game) return;
-    const target = cameraTargetX();
-    game.camera.x += (target - game.camera.x) * (1 - Math.exp(-6.4 * dt));
-    game.camera.x = clamp(game.camera.x, 0, Math.max(0, CONFIG.WORLD_W - viewW));
-
-    game.camera.shake *= Math.exp(-8 * dt);
-    if (game.camera.shake < 0.03) game.camera.shake = 0;
-    const mag = reducedMotion ? 0 : game.camera.shake;
-    game.camera.shakeX = (Math.random() * 2 - 1) * mag;
-    game.camera.shakeY = (Math.random() * 2 - 1) * mag * 0.55;
+    camTarget = clamp(player.x, -3.45, 3.45);
+    camX += (camTarget - camX) * (1 - Math.exp(-9 * dt));
   }
 
-  function addShake(amount) {
-    if (reducedMotion) return;
-    game.camera.shake = Math.max(game.camera.shake, amount);
-  }
+  function simulate(dt) {
+    game.time += dt;
 
-  /* ================================================================ */
-  /*  audio                                                            */
-  /* ================================================================ */
-
-  let audio = null;
-  let muted = storageRead("crossward.muted", "0") === "1";
-
-  function initAudio() {
-    if (audio) {
-      if (audio.state === "suspended") audio.resume().catch(() => {});
-      return;
+    // Portal cycle
+    game.portalTimer -= dt;
+    if (game.portalTimer <= 0) {
+      triggerWave();
     }
-    if (muted) return;
-    const Ctor = window.AudioContext || window.webkitAudioContext;
-    if (!Ctor) return;
-    const ac = new Ctor();
-    const master = ac.createGain();
-    master.gain.value = 0.16;
-    master.connect(ac.destination);
-    audio = ac;
-    audio.__master = master;
-    if (ac.state === "suspended") ac.resume().catch(() => {});
-  }
 
-  function tone(startFreq, endFreq, duration, type, gainValue, delay = 0) {
-    if (!audio || muted) return;
-    const now = audio.currentTime + delay;
-    const osc = audio.createOscillator();
-    const gain = audio.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(Math.max(20, startFreq), now);
-    osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.exponentialRampToValueAtTime(Math.max(0.0002, gainValue), now + Math.min(0.01, duration * 0.3));
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-    osc.connect(gain);
-    gain.connect(audio.__master);
-    osc.start(now);
-    osc.stop(now + duration + 0.03);
-  }
-
-  const sfx = {
-    shot() {
-      tone(210, 105, 0.04, "square", 0.035);
-      tone(720, 360, 0.025, "triangle", 0.015);
-    },
-    hit() {
-      tone(140, 90, 0.055, "square", 0.025);
-    },
-    kill() {
-      tone(90, 48, 0.1, "triangle", 0.035);
-      tone(360, 180, 0.045, "square", 0.016, 0.01);
-    },
-    portal() {
-      tone(70, 54, 0.38, "sine", 0.035);
-      tone(140, 112, 0.28, "triangle", 0.012);
-    },
-    jump() {
-      tone(220, 420, 0.08, "triangle", 0.02);
-    },
-    grapple() {
-      tone(180, 620, 0.14, "triangle", 0.022);
-    },
-    grappleEnd() {
-      tone(320, 140, 0.08, "square", 0.018);
-    },
-    towerShot() {
-      tone(160, 90, 0.035, "square", 0.018);
-    },
-    build() {
-      tone(280, 180, 0.09, "square", 0.025);
-      tone(180, 360, 0.12, "triangle", 0.018, 0.05);
-    },
-    remove() {
-      tone(300, 120, 0.13, "square", 0.022);
-      tone(160, 70, 0.12, "triangle", 0.016, 0.04);
-    },
-    warp() {
-      tone(120, 680, 0.5, "sine", 0.04);
-      tone(360, 1080, 0.42, "triangle", 0.013, 0.08);
-    },
-    arrive() {
-      tone(520, 190, 0.32, "sine", 0.03);
-    },
-    leak() {
-      tone(110, 38, 0.28, "sawtooth", 0.04);
-    },
-    deny() {
-      tone(120, 100, 0.06, "square", 0.018);
-    },
-    over() {
-      tone(190, 70, 0.75, "sine", 0.045);
-      tone(120, 44, 0.95, "triangle", 0.025, 0.12);
-    },
-    ui() {
-      tone(640, 820, 0.03, "square", 0.012);
-    },
-  };
-
-  function toggleMute() {
-    muted = !muted;
-    storageWrite("crossward.muted", muted ? "1" : "0");
-    ui.app.classList.toggle("is-muted", muted);
-    ui.audioBtn.setAttribute("aria-pressed", String(muted));
-    ui.audioBtn.setAttribute("aria-label", muted ? "开启声音" : "关闭声音");
-    if (!muted) {
-      initAudio();
-      sfx.ui();
+    if (game.portalOpenT > 0) {
+      game.portalOpenT = Math.max(0, game.portalOpenT - dt);
+      game.spawnClock += dt;
+      while (game.spawnPlan.length && game.spawnPlan[0].at <= game.spawnClock) {
+        const plan = game.spawnPlan.shift();
+        spawnMonster(plan.side);
+      }
     }
+
+    const portalTarget = game.portalOpenT > 0 ? 1 : 0;
+    game.portalAmount += (portalTarget - game.portalAmount) * (1 - Math.exp(-13 * dt));
+
+    updatePlayer(dt);
+    updateMonsters(dt);
+    updateTowers(dt);
+    updateBolts(dt);
+    updateEffects(dt);
   }
 
-  /* ================================================================ */
-  /*  state                                                            */
-  /* ================================================================ */
+  /* --------------------------------------------------------------------------
+     World helpers
+     -------------------------------------------------------------------------- */
 
-  let game = null;
-  let enemySerial = 0;
-  let bestScore = Number(storageRead("crossward.best", 0)) || 0;
-  let announceSerial = 0;
-  let toastSerial = 0;
-  let helpWasPaused = false;
-  let lastTouchWarning = 0;
+  function clamp(value, min, max) {
+    return Math.max(min, Math.min(max, value));
+  }
 
-  const keys = {
-    left: false,
-    right: false,
-  };
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
 
-  function createGame() {
+  function smoothstep(t) {
+    return t * t * (3 - 2 * t);
+  }
+
+  function tileCenter(x) {
+    return Math.floor(x) + 0.5;
+  }
+
+  function px(value) {
+    return value / scale;
+  }
+
+  function mouseWorld() {
     return {
-      time: 0,
-      wave: 0,
-      nextWaveAt: CONFIG.FIRST_WAVE,
-      core: CONFIG.CORE_MAX,
-      score: 0,
-      kills: 0,
-      best: bestScore,
-      lane: "red",
-      player: {
-        x: CONFIG.CENTER - CONFIG.RIFT_STAND_OFFSET,
-        vx: 0,
-        facing: 1,
-        jumpY: 0,
-        vy: 0,
-        grounded: true,
-        cooldown: 0,
-        aim: 0,
-        aimSide: 1,
-        target: null,
-        recoil: 0,
-      },
-      red: {
-        enemies: [],
-        spawnQueue: [],
-        portalOpen: 0,
-        lastWaveAt: -999,
-      },
-      towers: [],
-      deploying: null,
-      removing: null,
-      hoverPad: null,
-      bolts: [],
-      particles: [],
-      floaters: [],
-      camera: {
-        x: 0,
-        shake: 0,
-        shakeX: 0,
-        shakeY: 0,
-      },
-      grapple: null,
-      grappleCooldown: 0,
-      transition: null,
-      paused: false,
-      over: false,
+      x: (mouse.sx - W / 2) / scale + camX,
+      y: (H / 2 - mouse.sy) / scale,
     };
   }
 
-  /* ================================================================ */
-  /*  hud basics                                                       */
-  /* ================================================================ */
-
-  function setText(el, text) {
-    if (el && el.textContent !== text) el.textContent = text;
+  function worldToScreen(x, y) {
+    return {
+      x: W / 2 + (x - camX) * scale,
+      y: H / 2 - y * scale,
+    };
   }
 
-  function buildIntegrity() {
-    ui.integrity.innerHTML = "";
-    for (let i = 0; i < CONFIG.CORE_MAX; i += 1) {
-      const pip = document.createElement("i");
-      pip.dataset.index = String(i);
-      ui.integrity.appendChild(pip);
+  function aimDirection() {
+    if (!mouse.inside) {
+      return { x: player.facing, y: 0 };
+    }
+    const target = mouseWorld();
+    const dx = target.x - player.x;
+    const dy = target.y - (player.y + 0.08);
+    const len = Math.hypot(dx, dy);
+    if (len < 0.15) {
+      return { x: player.facing, y: 0 };
+    }
+    return { x: dx / len, y: dy / len };
+  }
+
+  /* --------------------------------------------------------------------------
+     Player
+     -------------------------------------------------------------------------- */
+
+  function updatePlayer(dt) {
+    const p = player;
+    p.invuln = Math.max(0, p.invuln - dt);
+    p.dropTimer = Math.max(0, p.dropTimer - dt);
+    p.grappleCd = Math.max(0, p.grappleCd - dt);
+    p.recoil = Math.max(0, p.recoil - dt * 9);
+    p.muzzle = Math.max(0, p.muzzle - dt);
+
+    updateAim();
+
+    p.fireTimer -= dt;
+    if (p.fireTimer <= 0) {
+      firePlayerBolt();
+      p.fireTimer += FIRE_INTERVAL;
+      if (p.fireTimer <= 0) p.fireTimer = FIRE_INTERVAL;
+    }
+
+    if (p.grapple) {
+      updateGrapple(dt);
+      return;
+    }
+
+    const left = keys.has("KeyA") || keys.has("ArrowLeft");
+    const right = keys.has("KeyD") || keys.has("ArrowRight");
+    const move = (right ? 1 : 0) - (left ? 1 : 0);
+    if (move !== 0) p.facing = move;
+
+    p.vx = move * MOVE_SPEED;
+    p.vy += GRAVITY * dt;
+    p.kbx *= Math.exp(-9 * dt);
+    p.kby *= Math.exp(-9 * dt);
+
+    const prevFeet = p.y - p.halfH;
+    p.x += (p.vx + p.kbx) * dt;
+    p.y += (p.vy + p.kby) * dt;
+
+    p.x = clamp(p.x, WORLD_LEFT + p.halfW, WORLD_RIGHT - p.halfW);
+    p.y = Math.min(p.y, WORLD_TOP - p.halfH);
+
+    p.grounded = false;
+    p.onPlatform = null;
+
+    // One-way platforms. Skip them briefly after pressing S.
+    if (p.vy <= 0 && p.dropTimer <= 0) {
+      for (const building of game.buildings) {
+        if (!building.built || building.type !== "platform") continue;
+        if (Math.abs(p.x - building.x) > 0.5 + p.halfW * 0.55) continue;
+        const top = building.y;
+        if (prevFeet >= top - 0.025 && p.y - p.halfH <= top) {
+          p.y = top + p.halfH;
+          p.vy = 0;
+          p.kby = 0;
+          p.grounded = true;
+          p.onPlatform = building;
+          break;
+        }
+      }
+    }
+
+    // The x-axis is solid.
+    if (p.y - p.halfH < 0) {
+      p.y = p.halfH;
+      p.vy = 0;
+      p.grounded = true;
+      p.onPlatform = null;
+    }
+
+    p.bob += dt * (p.grounded ? 6 : 3);
+  }
+
+  function updateAim() {
+    const direction = aimDirection();
+    player.aimAngle = Math.atan2(direction.y, direction.x);
+    if (direction.x !== 0) player.facing = direction.x >= 0 ? 1 : -1;
+  }
+
+  function firePlayerBolt() {
+    if (game.gameOver || game.build.active) return;
+    const direction = aimDirection();
+    const originX = player.x + direction.x * 0.62;
+    const originY = player.y + 0.06 + direction.y * 0.62;
+    game.bolts.push({
+      x: originX,
+      y: originY,
+      vx: direction.x * BOLT_SPEED,
+      vy: direction.y * BOLT_SPEED,
+      life: BOLT_LIFE,
+      damage: 1,
+      source: "player",
+    });
+    player.recoil = 1;
+    player.muzzle = 0.075;
+    spawnMuzzleParticles(originX, originY, direction);
+  }
+
+  function toggleGrapple() {
+    if (game.gameOver || game.build.active) return;
+    if (player.grapple) {
+      player.grapple = null;
+      player.grappleCd = 0.16;
+      return;
+    }
+    if (player.grappleCd > 0) return;
+
+    const direction = aimDirection();
+    player.grapple = {
+      mode: "fly",
+      dirX: direction.x,
+      dirY: direction.y,
+      tipX: player.x + direction.x * 0.45,
+      tipY: player.y + 0.08 + direction.y * 0.45,
+      distance: 0.45,
+      maxDistance: GRAPPLE_RANGE,
+      anchor: null,
+      target: null,
+      kind: null,
+      platform: null,
+    };
+    player.aimAngle = Math.atan2(direction.y, direction.x);
+  }
+
+  function updateGrapple(dt) {
+    const grapple = player.grapple;
+    if (!grapple) return;
+
+    if (grapple.mode === "fly") {
+      const remaining = grapple.maxDistance - grapple.distance;
+      if (remaining <= 0.001) {
+        grapple.mode = "retract";
+        return;
+      }
+      const step = Math.min(GRAPPLE_SPEED * dt, remaining);
+      const oldX = grapple.tipX;
+      const oldY = grapple.tipY;
+      const newX = oldX + grapple.dirX * step;
+      const newY = oldY + grapple.dirY * step;
+      grapple.distance += step;
+      grapple.tipX = newX;
+      grapple.tipY = newY;
+
+      const hit = findGrappleHit(oldX, oldY, newX, newY);
+      if (hit) {
+        attachGrapple(hit);
+        return;
+      }
+
+      if (grapple.distance >= grapple.maxDistance) {
+        grapple.mode = "retract";
+      }
+      return;
+    }
+
+    if (grapple.mode === "retract") {
+      const dx = player.x - grapple.tipX;
+      const dy = player.y + 0.08 - grapple.tipY;
+      const distance = Math.hypot(dx, dy);
+      if (distance < 0.45) {
+        player.grapple = null;
+        player.grappleCd = 0.12;
+        return;
+      }
+      const step = Math.min(GRAPPLE_SPEED * 1.7 * dt, distance);
+      grapple.tipX += (dx / distance) * step;
+      grapple.tipY += (dy / distance) * step;
+      return;
+    }
+
+    if (grapple.mode === "pull") {
+      const dx = grapple.target.x - player.x;
+      const dy = grapple.target.y - player.y;
+      const distance = Math.hypot(dx, dy);
+      if (distance < 0.32) {
+        player.x = grapple.target.x;
+        player.y = grapple.target.y;
+        player.vx = 0;
+        player.vy = 0;
+        player.kbx = 0;
+        player.kby = 0;
+        player.grounded = grapple.kind === "platform" || grapple.kind === "floor";
+        player.onPlatform = grapple.kind === "platform" ? grapple.platform : null;
+        player.grapple = null;
+        player.grappleCd = 0.1;
+        return;
+      }
+
+      const step = Math.min(GRAPPLE_PULL_SPEED * dt, distance);
+      player.x += (dx / distance) * step;
+      player.y += (dy / distance) * step;
+      player.x = clamp(player.x, WORLD_LEFT + player.halfW, WORLD_RIGHT - player.halfW);
+      player.y = clamp(player.y, player.halfH, WORLD_TOP - player.halfH);
+      player.vx = 0;
+      player.vy = 0;
     }
   }
 
-  function updateIntegrity() {
-    if (!game) return;
-    const pips = ui.integrity.children;
-    for (let i = 0; i < pips.length; i += 1) {
-      pips[i].classList.toggle("lost", i >= game.core);
+  function findGrappleHit(x1, y1, x2, y2) {
+    let best = null;
+    const consider = (t, x, y, kind, platform) => {
+      if (t < 0.015 || t > 1) return;
+      const dx = x - player.x;
+      const dy = y - player.y;
+      if (Math.hypot(dx, dy) < 0.55) return;
+      if (!best || t < best.t) {
+        best = { t, x, y, kind, platform };
+      }
+    };
+
+    // Blue y-axis
+    if ((x1 < 0 && x2 >= 0) || (x1 > 0 && x2 <= 0)) {
+      const t = (0 - x1) / (x2 - x1);
+      const y = y1 + (y2 - y1) * t;
+      if (y >= 0 && y <= WORLD_TOP) {
+        consider(t, 0, y, "yaxis", null);
+      }
     }
-    setText(ui.coreNum, String(game.core));
-    ui.integrity.setAttribute("aria-label", `核心完整度 ${game.core} / ${CONFIG.CORE_MAX}`);
+
+    // Red x-axis
+    if (y1 > 0 && y2 <= 0) {
+      const t = (0 - y1) / (y2 - y1);
+      const x = x1 + (x2 - x1) * t;
+      if (x >= WORLD_LEFT && x <= WORLD_RIGHT) {
+        consider(t, x, 0, "floor", null);
+      }
+    }
+
+    // Platforms also accept the hook.
+    for (const building of game.buildings) {
+      if (!building.built || building.type !== "platform") continue;
+      const t = segmentRectT(x1, y1, x2, y2, building.x - 0.5, building.x + 0.5, building.y - 0.14, building.y);
+      if (t !== null) {
+        const x = x1 + (x2 - x1) * t;
+        const y = y1 + (y2 - y1) * t;
+        consider(t, x, y, "platform", building);
+      }
+    }
+
+    return best;
   }
 
-  function updateLaneChrome() {
-    if (!game) return;
-    const isBlue = game.lane === "blue";
-    ui.app.dataset.lane = game.lane;
-    setText(ui.axisLabel, laneName(game.lane));
-    setText(ui.axisMode, laneMode(game.lane));
-    setText(ui.riftMain, isBlue ? "返回红轴" : "进入裂缝");
-    setText(ui.riftSub, isBlue ? "俯视切换 → 红轴 / 战斗区" : "俯视切换 → 蓝轴 / 经济区");
-    ui.stage.setAttribute(
-      "aria-label",
-      `横向卷轴几何塔防画面：当前位于${isBlue ? "蓝色经济轴" : "红色战斗轴"}，中央是一道黑色裂缝。`
-    );
+  function attachGrapple(hit) {
+    const grapple = player.grapple;
+    grapple.mode = "pull";
+    grapple.anchor = { x: hit.x, y: hit.y };
+    grapple.kind = hit.kind;
+    grapple.platform = hit.platform;
+    grapple.tipX = hit.x;
+    grapple.tipY = hit.y;
+
+    if (hit.kind === "floor") {
+      grapple.target = { x: hit.x, y: player.halfH };
+    } else if (hit.kind === "platform") {
+      const left = hit.platform.x - 0.5 + player.halfW * 0.72;
+      const right = hit.platform.x + 0.5 - player.halfW * 0.72;
+      grapple.target = {
+        x: clamp(hit.x, left, right),
+        y: hit.platform.y + player.halfH,
+      };
+    } else {
+      grapple.target = {
+        x: 0,
+        y: clamp(hit.y, player.halfH, WORLD_TOP - player.halfH),
+      };
+    }
+
+    player.grounded = false;
+    player.onPlatform = null;
+    player.vx = 0;
+    player.vy = 0;
   }
 
-  function showToast(text, duration = 3200) {
-    const serial = ++toastSerial;
-    setText(ui.toastText, text);
-    ui.toast.classList.add("show");
-    window.clearTimeout(showToast.timer);
-    showToast.timer = window.setTimeout(() => {
-      if (serial === toastSerial) ui.toast.classList.remove("show");
-    }, duration);
+  function segmentRectT(x1, y1, x2, y2, left, right, bottom, top) {
+    let t0 = 0;
+    let t1 = 1;
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+
+    const clip = (p, q) => {
+      if (Math.abs(p) < 1e-9) return q >= 0;
+      const r = q / p;
+      if (p < 0) {
+        if (r > t1) return false;
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return false;
+        if (r < t1) t1 = r;
+      }
+      return true;
+    };
+
+    if (!clip(-dx, x1 - left)) return null;
+    if (!clip(dx, right - x1)) return null;
+    if (!clip(-dy, y1 - bottom)) return null;
+    if (!clip(dy, top - y1)) return null;
+    if (t0 > t1) return null;
+    return t0;
   }
 
-  function announceWave() {
-    const serial = ++announceSerial;
-    const perPortal = waveEnemyCount(game.wave);
-    setText(ui.announceKicker, `第 ${pad(game.wave)} 波`);
-    setText(ui.announceTitle, "传送门展开");
-    setText(ui.announceSub, `2 扇门 / ${perPortal * 2} 个目标`);
-    ui.announce.classList.add("visible");
-    window.clearTimeout(announceWave.timer);
-    announceWave.timer = window.setTimeout(() => {
-      if (serial === announceSerial) ui.announce.classList.remove("visible");
-    }, 1450);
+  /* --------------------------------------------------------------------------
+     Portals, waves, monsters
+     -------------------------------------------------------------------------- */
+
+  function triggerWave() {
+    game.wave += 1;
+    const count = Math.min(game.wave + 1, MONSTER_WAVE_CAP);
+    const startSide = game.wave % 2 === 0 ? 1 : -1;
+    game.spawnPlan = [];
+    for (let i = 0; i < count; i += 1) {
+      game.spawnPlan.push({
+        at: 0.28 + i * 0.27,
+        side: i % 2 === 0 ? startSide : -startSide,
+      });
+    }
+    game.spawnClock = 0;
+    game.portalOpenT = PORTAL_OPEN_TIME;
+    game.portalTimer = PORTAL_PERIOD;
+    syncWave(true);
+    updateClock(true);
   }
 
-  function flashDamage() {
-    ui.screenFlash.classList.remove("damage");
-    void ui.screenFlash.offsetWidth;
-    ui.screenFlash.classList.add("damage");
-    window.setTimeout(() => ui.screenFlash.classList.remove("damage"), 400);
+  function spawnMonster(side) {
+    const x = side * (PORTAL_X - PORTAL_VISIBLE_WIDTH / 2 - MONSTER_R + 0.15);
+    game.monsters.push({
+      x,
+      y: 1.2,
+      vx: 0,
+      vy: -0.3,
+      kb: 0,
+      r: MONSTER_R,
+      hp: MONSTER_HP,
+      maxHp: MONSTER_HP,
+      grounded: false,
+      jumpCd: 0.8 + Math.random() * 0.8,
+      flash: 0,
+      age: 0,
+      spawnT: 0,
+      dead: false,
+    });
   }
 
-  /* ================================================================ */
-  /*  game lifecycle                                                   */
-  /* ================================================================ */
+  function updateMonsters(dt) {
+    const p = player;
 
-  function resetGame() {
-    window.clearTimeout(showToast.timer);
-    window.clearTimeout(announceWave.timer);
-    announceSerial += 1;
+    for (const monster of game.monsters) {
+      if (monster.dead) continue;
+      monster.age += dt;
+      monster.spawnT = Math.min(1, monster.spawnT + dt * 4.4);
+      monster.flash = Math.max(0, monster.flash - dt * 6.5);
+      monster.jumpCd -= dt;
 
-    game = createGame();
-    game.best = bestScore;
-    enemySerial = 0;
-    helpWasPaused = false;
+      const dx = p.x - monster.x;
+      const speed = 0.9 + Math.min(0.95, game.wave * 0.055);
+      const targetVx = Math.abs(dx) > 0.16 ? Math.sign(dx) * speed : 0;
+      monster.kb *= Math.exp(-6 * dt);
+      monster.vx = targetVx + monster.kb;
 
-    ui.gameoverOverlay.hidden = true;
-    ui.pauseOverlay.hidden = true;
-    ui.helpOverlay.hidden = true;
-    ui.deployOverlay.hidden = true;
-    ui.removeOverlay.hidden = true;
-    ui.announce.classList.remove("visible");
-    ui.toast.classList.remove("show");
-    ui.riftPrompt.classList.remove("visible");
-    ui.threatBadge.classList.remove("visible", "urgent");
-    ui.app.classList.remove("is-transitioning", "is-deploying", "is-removing");
-    ui.app.classList.toggle("is-muted", muted);
-    ui.audioBtn.setAttribute("aria-pressed", String(muted));
-    ui.audioBtn.setAttribute("aria-label", muted ? "开启声音" : "关闭声音");
+      if (monster.grounded && p.y > monster.y + 1.1 && Math.abs(dx) < 4.6 && monster.jumpCd <= 0) {
+        monster.vy = 10.7;
+        monster.grounded = false;
+        monster.jumpCd = 1.25 + Math.random() * 0.9;
+      }
 
-    keys.left = false;
-    keys.right = false;
+      monster.vy += GRAVITY * dt;
+      const prevFeet = monster.y - monster.r;
+      monster.x += monster.vx * dt;
+      monster.y += monster.vy * dt;
+      monster.x = clamp(monster.x, WORLD_LEFT + monster.r, WORLD_RIGHT - monster.r);
+      monster.grounded = false;
 
-    buildIntegrity();
-    updateIntegrity();
-    updateLaneChrome();
-    updateHUD(true);
-    snapCamera();
+      if (monster.vy <= 0) {
+        for (const building of game.buildings) {
+          if (!building.built || building.type !== "platform") continue;
+          if (Math.abs(monster.x - building.x) > 0.52 + monster.r * 0.42) continue;
+          const top = building.y;
+          if (prevFeet >= top - 0.035 && monster.y - monster.r <= top && monster.y > top) {
+            monster.y = top + monster.r;
+            monster.vy = 0;
+            monster.grounded = true;
+            break;
+          }
+        }
+      }
 
-    setText(ui.score, "000000");
-    setText(ui.mobileScore, "000000");
-    setText(ui.best, pad(bestScore, 6));
-    setText(ui.towerCount, `0 / ${CONFIG.PAD_OFFSETS.length}`);
+      if (monster.y < monster.r) {
+        monster.y = monster.r;
+        monster.vy = 0;
+        monster.grounded = true;
+      }
 
-    window.setTimeout(() => {
-      if (!game || game.over) return;
-      showToast("A / D 移动 · 空格跳跃 · E 勾爪 · S 进入中央裂缝", 6200);
-    }, 550);
+      if (monster.y > WORLD_TOP) {
+        monster.y = WORLD_TOP;
+        monster.vy = Math.min(0, monster.vy);
+      }
+
+      // Contact damage
+      const closestX = clamp(monster.x, p.x - p.halfW, p.x + p.halfW);
+      const closestY = clamp(monster.y, p.y - p.halfH, p.y + p.halfH);
+      const distance = Math.hypot(monster.x - closestX, monster.y - closestY);
+      if (distance < monster.r && p.invuln <= 0 && !game.gameOver) {
+        damagePlayer(monster);
+      }
+    }
+
+    // Keep circles from collapsing into a single point.
+    for (let i = 0; i < game.monsters.length; i += 1) {
+      const a = game.monsters[i];
+      if (a.dead) continue;
+      for (let j = i + 1; j < game.monsters.length; j += 1) {
+        const b = game.monsters[j];
+        if (b.dead) continue;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const minDist = a.r + b.r - 0.03;
+        if (Math.abs(dx) < minDist && Math.abs(dy) < minDist) {
+          const push = (minDist - Math.abs(dx)) * 0.5;
+          const dir = dx === 0 ? 1 : Math.sign(dx);
+          a.x -= dir * push;
+          b.x += dir * push;
+        }
+      }
+    }
+
+    game.monsters = game.monsters.filter((monster) => !monster.dead);
+  }
+
+  function damagePlayer(monster) {
+    game.hp -= 1;
+    player.invuln = 1.3;
+    player.vy = Math.max(player.vy, 3.8);
+    player.kbx = Math.sign(player.x - monster.x || 1) * 3.2;
+    monster.kb = -Math.sign(monster.x - player.x || 1) * 3.8;
+    monster.jumpCd = Math.max(monster.jumpCd, 0.6);
+    syncHealth();
+    spawnPlayerHitParticles(player.x, player.y);
+    if (game.hp <= 0) {
+      endGame();
+    }
   }
 
   function endGame() {
-    if (!game || game.over) return;
-    game.over = true;
-    game.player.vx = 0;
-    game.player.target = null;
-    game.transition = null;
-    game.deploying = null;
-    game.removing = null;
-    game.grapple = null;
-    ui.app.classList.remove("is-transitioning", "is-deploying", "is-removing");
-    ui.deployOverlay.hidden = true;
-    ui.removeOverlay.hidden = true;
-    keys.left = false;
-    keys.right = false;
-
-    bestScore = Math.max(bestScore, game.score);
-    game.best = bestScore;
-    storageWrite("crossward.best", bestScore);
-
-    setText(ui.finalWave, String(game.wave));
-    setText(ui.finalKills, String(game.kills));
-    setText(ui.finalScore, pad(game.score, 6));
-    setText(ui.best, pad(bestScore, 6));
-    ui.riftPrompt.classList.remove("visible");
-    ui.threatBadge.classList.remove("visible", "urgent");
-    ui.announce.classList.remove("visible");
-    ui.gameoverOverlay.hidden = false;
-    sfx.over();
-    addShake(10);
-  }
-
-  function pauseGame(auto = false) {
-    if (!game || game.over || game.transition || game.deploying || game.removing) return;
-    if (!ui.helpOverlay.hidden) return;
-    game.paused = true;
-    keys.left = false;
-    keys.right = false;
-    ui.pauseOverlay.hidden = false;
-    ui.riftPrompt.classList.remove("visible");
-    if (!auto) sfx.ui();
-  }
-
-  function resumeGame() {
-    if (!game || game.over) return;
-    game.paused = false;
-    ui.pauseOverlay.hidden = true;
-    sfx.ui();
-  }
-
-  function togglePause() {
-    if (!game || game.over || game.transition || game.deploying || game.removing) return;
-    if (!ui.helpOverlay.hidden) {
-      closeHelp();
-      return;
+    game.gameOver = true;
+    game.hp = 0;
+    syncHealth();
+    if (game.build.active) {
+      game.build.active = false;
+      document.body.classList.remove("is-building");
+      buildBar.hidden = true;
+      controlHint.hidden = false;
     }
-    if (game.paused) resumeGame();
-    else pauseGame(false);
+    keys.clear();
+    player.grapple = null;
+    finalWaveEl.textContent = `WAVE ${String(game.wave).padStart(2, "0")}`;
+    finalPointsEl.textContent = String(Math.max(0, Math.floor(game.points)));
+    gameOverEl.hidden = false;
   }
 
-  function openHelp() {
-    if (!game || game.over || game.transition || game.deploying || game.removing) return;
-    helpWasPaused = game.paused;
-    game.paused = true;
-    keys.left = false;
-    keys.right = false;
-    ui.pauseOverlay.hidden = true;
-    ui.helpOverlay.hidden = false;
-    ui.riftPrompt.classList.remove("visible");
-    sfx.ui();
-  }
+  /* --------------------------------------------------------------------------
+     Towers and bolts
+     -------------------------------------------------------------------------- */
 
-  function closeHelp() {
-    if (!game) return;
-    ui.helpOverlay.hidden = true;
-    if (!helpWasPaused) game.paused = false;
-    sfx.ui();
-  }
-
-  /* ================================================================ */
-  /*  jump                                                              */
-  /* ================================================================ */
-
-  function jumpPlayer() {
-    if (!game || game.over || game.paused || game.transition || game.deploying || game.removing) return;
-    const p = game.player;
-    if (!p.grounded || game.grapple) return;
-    p.grounded = false;
-    p.vy = CONFIG.JUMP_SPEED;
-    sfx.jump();
-  }
-
-  /* ================================================================ */
-  /*  deployment                                                       */
-  /* ================================================================ */
-
-  function padCenter(index) {
-    return {
-      x: CONFIG.CENTER + CONFIG.PAD_OFFSETS[index],
-      y: groundY - CONFIG.PAD_TOP,
-    };
-  }
-
-  function towerAtPad(index) {
-    return game.towers.find((tower) => tower.padIndex === index) || null;
-  }
-
-  function hitTestPad(clientX, clientY) {
-    if (!game || game.lane !== "blue") return -1;
-    const rect = ui.stage.getBoundingClientRect();
-    const sx = clientX - rect.left;
-    const sy = clientY - rect.top;
-    const wx = sx / zoom + game.camera.x;
-    const wy = sy / zoom;
-    for (let i = 0; i < CONFIG.PAD_OFFSETS.length; i += 1) {
-      const pad = padCenter(i);
-      if (Math.abs(wx - pad.x) <= 24 && Math.abs(wy - pad.y) <= 24) return i;
-    }
-    return -1;
-  }
-
-  function updateDeployPanel() {
-    if (!game || !game.deploying) return;
-    const index = game.deploying.padIndex;
-    const canBuild = game.score >= CONFIG.TOWER_COST;
-    setText(ui.deployNode, String(index + 1));
-    setText(ui.deployPoints, String(game.score));
-    ui.buildTowerBtn.disabled = !canBuild;
-    ui.deployMessage.classList.toggle("ok", canBuild);
-    setText(
-      ui.deployMessage,
-      canBuild ? "点数充足，可以建造。" : `点数不足，还差 ${CONFIG.TOWER_COST - game.score} 点。`
-    );
-  }
-
-  function openDeployment(padIndex) {
-    if (!game || game.over || game.paused || game.transition || game.deploying || game.removing) return;
-    if (game.lane !== "blue") return;
-
-    if (towerAtPad(padIndex)) {
-      openRemoval(padIndex);
-      return;
-    }
-
-    game.deploying = { padIndex };
-    game.player.vx = 0;
-    keys.left = false;
-    keys.right = false;
-    ui.deployOverlay.hidden = false;
-    ui.app.classList.add("is-deploying");
-    ui.riftPrompt.classList.remove("visible");
-    updateDeployPanel();
-    sfx.ui();
-  }
-
-  function closeDeployment() {
-    if (!game || !game.deploying) return;
-    game.deploying = null;
-    ui.deployOverlay.hidden = true;
-    ui.app.classList.remove("is-deploying");
-    updateHUD(true);
-    sfx.ui();
-  }
-
-  function confirmBuild() {
-    if (!game || !game.deploying) return;
-    const padIndex = game.deploying.padIndex;
-    if (towerAtPad(padIndex)) return;
-    if (game.score < CONFIG.TOWER_COST) {
-      updateDeployPanel();
-      return;
-    }
-
-    const pad = padCenter(padIndex);
-    game.score -= CONFIG.TOWER_COST;
-    game.towers.push({
-      padIndex,
-      x: pad.x,
-      cost: CONFIG.TOWER_COST,
-      cooldown: 0,
-      aim: -Math.PI / 2,
-      target: null,
-      recoil: 0,
-    });
-
-    closeDeployment();
-    updateHUD(true);
-    showToast(`节点 ${padIndex + 1} 已部署基础箭塔，实体同步至红轴。`, 3200);
-    sfx.build();
-  }
-
-  function updateRemovePanel() {
-    if (!game || !game.removing) return;
-    const tower = towerAtPad(game.removing.padIndex);
-    const refund = tower ? Math.floor((tower.cost || CONFIG.TOWER_COST) * CONFIG.TOWER_REFUND_RATE) : 0;
-    setText(ui.removeNode, String(game.removing.padIndex + 1));
-    setText(ui.removeRefund, String(refund));
-  }
-
-  function openRemoval(padIndex) {
-    if (!game || game.over || game.paused || game.transition || game.deploying || game.removing) return;
-    if (game.lane !== "blue") return;
-    if (!towerAtPad(padIndex)) return;
-
-    game.removing = { padIndex };
-    game.player.vx = 0;
-    keys.left = false;
-    keys.right = false;
-    ui.removeOverlay.hidden = false;
-    ui.app.classList.add("is-removing");
-    ui.riftPrompt.classList.remove("visible");
-    updateRemovePanel();
-    sfx.ui();
-  }
-
-  function closeRemoval() {
-    if (!game || !game.removing) return;
-    game.removing = null;
-    ui.removeOverlay.hidden = true;
-    ui.app.classList.remove("is-removing");
-    updateHUD(true);
-    sfx.ui();
-  }
-
-  function confirmRemoval() {
-    if (!game || !game.removing) return;
-    const padIndex = game.removing.padIndex;
-    const towerIndex = game.towers.findIndex((tower) => tower.padIndex === padIndex);
-    if (towerIndex < 0) {
-      closeRemoval();
-      return;
-    }
-    const tower = game.towers[towerIndex];
-    const refund = Math.floor((tower.cost || CONFIG.TOWER_COST) * CONFIG.TOWER_REFUND_RATE);
-    const pad = padCenter(padIndex);
-    game.towers.splice(towerIndex, 1);
-    game.score += refund;
-    game.removing = null;
-    ui.removeOverlay.hidden = true;
-    ui.app.classList.remove("is-removing");
-    updateHUD(true);
-    burstBlack(pad.x, groundY - 14, 8, 0.6, C.blue);
-    showToast(`已删除节点 ${padIndex + 1} 的箭塔，返还 ${refund} 点。`, 3000);
-    sfx.remove();
-  }
-
-  /* ================================================================ */
-  /*  top-down transition                                              */
-  /* ================================================================ */
-
-  function nearRift() {
-    return game && Math.abs(game.player.x - CONFIG.CENTER) <= CONFIG.RIFT_RADIUS;
-  }
-
-  function startTransition() {
-    if (!game || game.over || game.paused || game.transition || game.deploying || game.removing) return;
-
-    initAudio();
-
-    if (!nearRift()) {
-      const now = performance.now();
-      if (now - lastTouchWarning > 600) {
-        lastTouchWarning = now;
-        showToast("靠近中央裂缝才能切换轴线。", 2000);
-        sfx.deny();
-      }
-      return;
-    }
-
-    const from = game.lane;
-    const to = otherLane(from);
-    game.transition = {
-      t: 0,
-      duration: CONFIG.TRANSITION_TIME,
-      from,
-      to,
-      swapped: false,
-    };
-
-    game.player.x = CONFIG.CENTER;
-    game.player.vx = 0;
-    game.player.target = null;
-    game.player.jumpY = 0;
-    game.player.vy = 0;
-    game.player.grounded = true;
-    game.grapple = null;
-    game.bolts.length = 0;
-    ui.app.classList.add("is-transitioning");
-    ui.riftPrompt.classList.remove("visible");
-    ui.announce.classList.remove("visible");
-    sfx.warp();
-  }
-
-  function updateTransition(dt) {
-    const s = game.transition;
-    s.t += dt;
-    const q = s.t / s.duration;
-
-    if (!s.swapped && q >= 0.78) {
-      game.lane = s.to;
-      game.player.x = CONFIG.CENTER - CONFIG.RIFT_STAND_OFFSET;
-      game.player.vx = 0;
-      updateLaneChrome();
-      updateHUD(true);
-      s.swapped = true;
-      sfx.arrive();
-    }
-
-    if (s.t >= s.duration) {
-      game.transition = null;
-      game.player.x = CONFIG.CENTER - CONFIG.RIFT_STAND_OFFSET;
-      game.player.vx = 0;
-      ui.app.classList.remove("is-transitioning");
-      addShake(2);
-      if (game.lane === "blue") {
-        showToast("已进入蓝轴经济区。方形节点右键部署，已建节点右键拆除。", 3800);
-      } else {
-        showToast("已进入红轴战斗区。E 勾爪，S 靠近裂缝切换。", 3000);
+  function updateConstruction(now) {
+    let changed = false;
+    for (const building of game.buildings) {
+      if (building.built) continue;
+      const progress = clamp((now - building.startedAt) / BUILD_MS[building.type], 0, 1);
+      building.progress = progress;
+      if (progress >= 1) {
+        building.built = true;
+        building.progress = 1;
+        changed = true;
+        spawnBuildCompleteParticles(building);
       }
     }
-  }
-
-  /* ================================================================ */
-  /*  waves / portals / enemies                                        */
-  /* ================================================================ */
-
-  function waveEnemyCount(waveNumber) {
-    return Math.min(5, Math.max(1, waveNumber) + 1);
-  }
-
-  function spawnWave() {
-    if (!game || game.over) return;
-    game.wave += 1;
-    const base = game.time;
-    const perPortal = waveEnemyCount(game.wave);
-    game.red.lastWaveAt = base;
-
-    for (const side of ["left", "right"]) {
-      for (let i = 0; i < perPortal; i += 1) {
-        game.red.spawnQueue.push({ at: base + 0.28 + i * 0.2, side, slot: i });
-      }
+    if (changed) {
+      syncBuildAffordability();
     }
-
-    game.nextWaveAt = base + CONFIG.WAVE_EVERY;
-    announceWave();
-    sfx.portal();
-  }
-
-  function updatePortals() {
-    const age = game.time - game.red.lastWaveAt;
-    let open = 0;
-    if (age >= 0 && age < 1.9) {
-      if (age < 0.24) {
-        open = easeOutCubic(age / 0.24);
-      } else if (age < 1.25) {
-        open = 1;
-      } else {
-        open = 1 - easeInOutCubic((age - 1.25) / 0.65);
-      }
-    }
-    game.red.portalOpen = clamp(open, 0, 1);
-  }
-
-  function spawnSlime(side, slot) {
-    const baseX = side === "left" ? CONFIG.PORTAL_L + 35 + slot * 9 : CONFIG.PORTAL_R - 35 - slot * 9;
-    const enemy = {
-      id: ++enemySerial,
-      lane: "red",
-      x: baseX,
-      side,
-      dir: side === "left" ? 1 : -1,
-      hp: CONFIG.SLIME_HP,
-      maxHp: CONFIG.SLIME_HP,
-      radius: CONFIG.SLIME_RADIUS,
-      speed: CONFIG.SLIME_SPEED,
-      age: 0,
-      phase: "spawn",
-      dead: false,
-      hitFlash: 0,
-      wobbleSeed: Math.random() * 10,
-    };
-    game.red.enemies.push(enemy);
-    burstBlack(baseX, groundY - 12, 4, 0.55);
-  }
-
-  function updateSpawnQueue() {
-    const waiting = [];
-    for (const entry of game.red.spawnQueue) {
-      if (game.time >= entry.at) {
-        spawnSlime(entry.side, entry.slot);
-      } else {
-        waiting.push(entry);
-      }
-    }
-    game.red.spawnQueue = waiting;
-  }
-
-  function updateEnemies(dt) {
-    for (const enemy of game.red.enemies) {
-      if (enemy.dead) continue;
-      enemy.age += dt;
-      enemy.hitFlash = Math.max(0, enemy.hitFlash - dt);
-
-      if (enemy.phase === "spawn" && enemy.age >= 0.28) {
-        enemy.phase = "walk";
-      }
-
-      if (enemy.phase === "walk") {
-        enemy.x += enemy.dir * enemy.speed * dt;
-        const reached =
-          (enemy.dir > 0 && enemy.x >= CONFIG.CENTER - 22) ||
-          (enemy.dir < 0 && enemy.x <= CONFIG.CENTER + 22);
-        if (reached) {
-          enemy.dead = true;
-          leakEnemy(enemy);
-          if (game.over) break;
-        }
-      }
-    }
-
-    game.red.enemies = game.red.enemies.filter((enemy) => !enemy.dead);
-  }
-
-  function leakEnemy(enemy) {
-    if (!game || game.over) return;
-    game.core = Math.max(0, game.core - 1);
-    addShake(9);
-    flashDamage();
-    burstBlack(CONFIG.CENTER, groundY - 28, 12, 1.2, C.red);
-    floatText("−1 核心", CONFIG.CENTER, groundY - 92, C.red, 10);
-    sfx.leak();
-    updateIntegrity();
-
-    if (game.core <= 0) {
-      endGame();
-    } else if (game.lane === "blue") {
-      showToast("红轴漏怪，核心完整度 −1。", 1600);
-    }
-  }
-
-  /* ================================================================ */
-  /*  player / combat                                                  */
-  /* ================================================================ */
-
-  function bodyMetrics() {
-    const p = game.player;
-    const hw = CONFIG.PLAYER_W / 2;
-    const hh = CONFIG.PLAYER_H / 2;
-    const baseY = groundY - p.jumpY;
-    return { hw, hh, baseY, centerY: baseY - hh, topY: baseY - hh * 2 };
-  }
-
-  function crossbowMount() {
-    const p = game.player;
-    const m = bodyMetrics();
-    return {
-      x: p.x + p.aimSide * 5,
-      y: m.topY - 2,
-    };
-  }
-
-  function selectTarget() {
-    if (!game || game.lane !== "red") return null;
-    const p = game.player;
-    let best = null;
-    let bestThreat = Infinity;
-
-    for (const enemy of game.red.enemies) {
-      if (enemy.dead || enemy.phase !== "walk") continue;
-      if (Math.abs(enemy.x - p.x) > CONFIG.ATTACK_RANGE) continue;
-      const threat = Math.abs(enemy.x - CONFIG.CENTER);
-      if (threat < bestThreat) {
-        bestThreat = threat;
-        best = enemy;
-      }
-    }
-    return best;
-  }
-
-  function selectGrappleTarget() {
-    const p = game.player;
-    const dir = p.facing || 1;
-    let bestEnemy = null;
-    let bestEnemyDist = Infinity;
-    for (const enemy of game.red.enemies) {
-      if (enemy.dead || enemy.phase !== "walk") continue;
-      const distance = (enemy.x - p.x) * dir;
-      if (distance < 12 || distance > CONFIG.GRAPPLE_RANGE) continue;
-      if (distance < bestEnemyDist) {
-        bestEnemyDist = distance;
-        bestEnemy = enemy;
-      }
-    }
-    if (bestEnemy) {
-      return { type: "enemy", target: bestEnemy, x: bestEnemy.x, y: groundY - bestEnemy.radius };
-    }
-
-    let bestTower = null;
-    let bestTowerDist = Infinity;
-    for (const tower of game.towers) {
-      const distance = (tower.x - p.x) * dir;
-      if (distance < 12 || distance > CONFIG.GRAPPLE_RANGE) continue;
-      if (distance < bestTowerDist) {
-        bestTowerDist = distance;
-        bestTower = tower;
-      }
-    }
-    if (bestTower) {
-      return { type: "tower", target: bestTower, x: bestTower.x, y: groundY - CONFIG.TOWER_H * 0.5 };
-    }
-
-    const left = CONFIG.PORTAL_L - 32 + 20;
-    const right = CONFIG.PORTAL_R + 32 - 20;
-    const targetX = clamp(p.x + dir * CONFIG.GRAPPLE_PLATFORM_REACH, left, right);
-    if (Math.abs(targetX - p.x) < 30) return null;
-    return { type: "platform", target: null, x: targetX, y: groundY };
-  }
-
-  function fireGrapple() {
-    if (!game || game.over || game.paused || game.transition || game.deploying || game.removing) return;
-    if (game.lane !== "red") {
-      showToast("勾爪只能抓住红轴上的黑色几何。", 1900);
-      return;
-    }
-    if (game.grapple || game.grappleCooldown > 0) return;
-
-    const target = selectGrappleTarget();
-    if (!target) {
-      showToast("前方没有可抓取的黑色几何。", 1600);
-      return;
-    }
-
-    const p = game.player;
-    const distance = Math.abs(target.x - p.x);
-    game.grapple = {
-      type: target.type,
-      target: target.target,
-      anchorX: target.x,
-      anchorY: target.y,
-      startX: p.x,
-      t: 0,
-      duration: clamp(distance / CONFIG.GRAPPLE_SPEED, 0.2, 0.5),
-      arc: clamp(14 + distance * 0.07, 20, 48),
-    };
-    p.vx = 0;
-    p.vy = 0;
-    p.grounded = false;
-    p.facing = target.x >= p.x ? 1 : -1;
-    addShake(1.2);
-    sfx.grapple();
-  }
-
-  function updateGrappleMotion(dt) {
-    const p = game.player;
-    const g = game.grapple;
-    g.t += dt;
-
-    if (g.type === "enemy" && g.target && !g.target.dead) {
-      g.anchorX = g.target.x;
-      g.anchorY = groundY - g.target.radius;
-    }
-
-    const progress = clamp(g.t / g.duration, 0, 1);
-    p.x = lerp(g.startX, g.anchorX, easeOutCubic(progress));
-    p.jumpY = Math.sin(progress * Math.PI) * g.arc;
-    p.vx = 0;
-    p.vy = 0;
-    p.grounded = false;
-
-    if (progress >= 1) {
-      p.x = clamp(g.anchorX, CONFIG.PORTAL_L - 22, CONFIG.PORTAL_R + 22);
-      p.jumpY = 0;
-      p.vy = 0;
-      p.grounded = true;
-      burstBlack(g.anchorX, g.anchorY, 6, 0.5);
-      game.grapple = null;
-      game.grappleCooldown = CONFIG.GRAPPLE_COOLDOWN;
-      sfx.grappleEnd();
-    }
-  }
-
-  function updatePlayer(dt) {
-    const p = game.player;
-    game.grappleCooldown = Math.max(0, game.grappleCooldown - dt);
-
-    if (game.grapple) {
-      updateGrappleMotion(dt);
-    } else {
-      const axis = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
-      const targetV = axis * CONFIG.PLAYER_SPEED;
-      const accel = axis !== 0 ? CONFIG.PLAYER_ACCEL : CONFIG.PLAYER_DECEL;
-
-      if (p.vx < targetV) p.vx = Math.min(p.vx + accel * dt, targetV);
-      else if (p.vx > targetV) p.vx = Math.max(p.vx - accel * dt, targetV);
-
-      p.x = clamp(p.x + p.vx * dt, CONFIG.PORTAL_L - 22, CONFIG.PORTAL_R + 22);
-      if (Math.abs(p.vx) > 4) p.facing = p.vx > 0 ? 1 : -1;
-
-      if (!p.grounded) {
-        p.jumpY += p.vy * dt;
-        p.vy -= CONFIG.GRAVITY * dt;
-        if (p.jumpY <= 0) {
-          p.jumpY = 0;
-          p.vy = 0;
-          p.grounded = true;
-        }
-      }
-    }
-
-    p.cooldown = Math.max(0, p.cooldown - dt);
-    p.recoil = Math.max(0, p.recoil - dt * 10);
-
-    p.target = selectTarget();
-    p.aimSide = p.target ? (p.target.x >= p.x ? 1 : -1) : p.facing;
-    const mount = crossbowMount();
-    if (p.target) {
-      p.aim = Math.atan2(groundY - p.target.radius - mount.y, p.target.x - mount.x);
-    } else {
-      p.aim = p.facing > 0 ? 0 : Math.PI;
-    }
-
-    if (p.target && p.cooldown <= 0) {
-      fireBolt(p.target, mount);
-    }
-  }
-
-  function fireBolt(target, mount) {
-    const p = game.player;
-    const angle = Math.atan2(groundY - target.radius - mount.y, target.x - mount.x);
-    game.bolts.push({
-      x: mount.x + Math.cos(angle) * 5,
-      y: mount.y + Math.sin(angle) * 5,
-      prevX: mount.x,
-      prevY: mount.y,
-      angle,
-      target,
-      life: 1.5,
-      dead: false,
-      source: "player",
-    });
-
-    p.cooldown = CONFIG.ATTACK_INTERVAL;
-    p.recoil = 1;
-    p.aim = angle;
-    burstBlack(mount.x + Math.cos(angle) * 8, mount.y + Math.sin(angle) * 8, 2, 0.35, C.red);
-    sfx.shot();
-  }
-
-  function selectTowerTarget(tower) {
-    let best = null;
-    let bestThreat = Infinity;
-    for (const enemy of game.red.enemies) {
-      if (enemy.dead || enemy.phase !== "walk") continue;
-      if (Math.abs(enemy.x - tower.x) > CONFIG.TOWER_RANGE) continue;
-      const threat = Math.abs(enemy.x - CONFIG.CENTER);
-      if (threat < bestThreat) {
-        bestThreat = threat;
-        best = enemy;
-      }
-    }
-    return best;
   }
 
   function updateTowers(dt) {
-    for (const tower of game.towers) {
-      tower.cooldown = Math.max(0, tower.cooldown - dt);
-      tower.recoil = Math.max(0, tower.recoil - dt * 10);
-      tower.target = selectTowerTarget(tower);
-      const mount = { x: tower.x, y: groundY - CONFIG.TOWER_H - 3 };
-      if (tower.target) {
-        tower.aim = Math.atan2(groundY - tower.target.radius - mount.y, tower.target.x - mount.x);
-        if (tower.cooldown <= 0) {
-          const angle = tower.aim;
-          game.bolts.push({
-            x: mount.x + Math.cos(angle) * 4,
-            y: mount.y + Math.sin(angle) * 4,
-            prevX: mount.x,
-            prevY: mount.y,
-            angle,
-            target: tower.target,
-            life: 1.4,
-            dead: false,
-            source: "tower",
-          });
-          tower.cooldown = CONFIG.TOWER_INTERVAL;
-          tower.recoil = 1;
-          burstBlack(mount.x, mount.y, 2, 0.3, C.blue);
-          sfx.towerShot();
+    for (const building of game.buildings) {
+      if (building.type !== "tower" || !building.built) continue;
+      building.recoil = Math.max(0, (building.recoil || 0) - dt * 8);
+      building.cooldown = (building.cooldown || 0) - dt;
+
+      let target = null;
+      let targetDistance = Infinity;
+      const turretY = building.y + 1.04;
+      for (const monster of game.monsters) {
+        if (monster.dead) continue;
+        const distance = Math.hypot(monster.x - building.x, monster.y - turretY);
+        if (distance < targetDistance && distance <= TOWER_RANGE) {
+          target = monster;
+          targetDistance = distance;
+        }
+      }
+
+      if (target) {
+        building.angle = Math.atan2(target.y - turretY, target.x - building.x);
+        if (building.cooldown <= 0) {
+          fireTowerBolt(building, target);
+          building.cooldown = TOWER_FIRE_INTERVAL;
+          building.recoil = 1;
         }
       } else {
-        tower.aim = -Math.PI / 2;
+        building.angle = -0.12;
       }
     }
+  }
+
+  function fireTowerBolt(building, target) {
+    const originY = building.y + 1.04;
+    const angle = Math.atan2(target.y - originY, target.x - building.x);
+    const dx = Math.cos(angle);
+    const dy = Math.sin(angle);
+    game.bolts.push({
+      x: building.x + dx * 0.4,
+      y: originY + dy * 0.4,
+      vx: dx * BOLT_SPEED,
+      vy: dy * BOLT_SPEED,
+      life: BOLT_LIFE,
+      damage: TOWER_DAMAGE,
+      source: "tower",
+    });
+    spawnMuzzleParticles(building.x + dx * 0.45, originY + dy * 0.45, { x: dx, y: dy }, true);
   }
 
   function updateBolts(dt) {
     for (const bolt of game.bolts) {
-      if (bolt.dead) continue;
       bolt.life -= dt;
-      if (bolt.life <= 0 || !bolt.target || bolt.target.dead) {
+      if (bolt.life <= 0) {
         bolt.dead = true;
         continue;
       }
 
-      const targetY = groundY - bolt.target.radius;
-      const dx = bolt.target.x - bolt.x;
-      const dy = targetY - bolt.y;
-      const dist = Math.hypot(dx, dy);
+      const oldX = bolt.x;
+      const oldY = bolt.y;
+      const newX = oldX + bolt.vx * dt;
+      const newY = oldY + bolt.vy * dt;
 
-      if (dist <= 15) {
-        hitEnemy(bolt.target);
+      let hitMonster = null;
+      let hitT = 1;
+      for (const monster of game.monsters) {
+        if (monster.dead || monster.spawnT < 0.18) continue;
+        const t = segmentCircleT(oldX, oldY, newX, newY, monster.x, monster.y, monster.r + 0.02);
+        if (t !== null && t < hitT) {
+          hitT = t;
+          hitMonster = monster;
+        }
+      }
+
+      if (hitMonster) {
+        bolt.x = oldX + (newX - oldX) * hitT;
+        bolt.y = oldY + (newY - oldY) * hitT;
+        damageMonster(hitMonster, bolt.damage, bolt.vx, bolt.vy);
         bolt.dead = true;
         continue;
       }
 
-      const step = Math.min(CONFIG.BOLT_SPEED * dt, dist);
-      bolt.prevX = bolt.x;
-      bolt.prevY = bolt.y;
-      bolt.x += (dx / Math.max(0.001, dist)) * step;
-      bolt.y += (dy / Math.max(0.001, dist)) * step;
-      bolt.angle = Math.atan2(dy, dx);
+      // Bolts stop at the solid x-axis.
+      if (newY <= 0 && oldY > 0 && bolt.vy < 0) {
+        const t = (0 - oldY) / (newY - oldY);
+        bolt.x = oldX + (newX - oldX) * t;
+        bolt.y = 0;
+        bolt.dead = true;
+        spawnGroundHitParticles(bolt.x);
+        continue;
+      }
+
+      bolt.x = newX;
+      bolt.y = newY;
+      if (bolt.x < WORLD_LEFT - 1 || bolt.x > WORLD_RIGHT + 1 || bolt.y < -1 || bolt.y > WORLD_TOP + 2) {
+        bolt.dead = true;
+      }
     }
 
     game.bolts = game.bolts.filter((bolt) => !bolt.dead);
   }
 
-  function hitEnemy(enemy) {
-    if (!enemy || enemy.dead) return;
-    enemy.hp -= 1;
-    enemy.hitFlash = 0.18;
-    addShake(1.4);
-    burstBlack(enemy.x, groundY - enemy.radius, 5, 0.5);
-    sfx.hit();
-
-    if (enemy.hp <= 0) {
-      killEnemy(enemy);
+  function segmentCircleT(x1, y1, x2, y2, cx, cy, radius) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const lengthSq = dx * dx + dy * dy;
+    let t = 0;
+    if (lengthSq > 1e-9) {
+      t = clamp(((cx - x1) * dx + (cy - y1) * dy) / lengthSq, 0, 1);
     }
+    const closestX = x1 + dx * t;
+    const closestY = y1 + dy * t;
+    return Math.hypot(cx - closestX, cy - closestY) <= radius ? t : null;
   }
 
-  function killEnemy(enemy) {
-    if (!enemy || enemy.dead) return;
-    enemy.dead = true;
-    game.kills += 1;
-    game.score += 100;
-    game.best = Math.max(game.best, game.score);
-    if (game.score > bestScore) {
-      bestScore = game.score;
-      storageWrite("crossward.best", bestScore);
-    }
+  function damageMonster(monster, damage, vx, vy) {
+    if (monster.dead) return;
+    monster.hp -= damage;
+    monster.flash = 1;
+    const speed = Math.hypot(vx, vy) || 1;
+    monster.kb += (vx / speed) * 1.8;
+    spawnMonsterHitParticles(monster.x, monster.y);
 
-    burstBlack(enemy.x, groundY - enemy.radius, 14, 1.15);
-    burstBlack(enemy.x, groundY - enemy.radius, 4, 0.55, C.red);
-    floatText("+100 点", enemy.x, groundY - enemy.radius - 26, C.ink, 9);
-    addShake(2);
-    sfx.kill();
-  }
-
-  /* ================================================================ */
-  /*  particles                                                        */
-  /* ================================================================ */
-
-  function burstBlack(x, y, count, power, color = C.ink) {
-    const actual = reducedMotion ? Math.ceil(count * 0.35) : count;
-    for (let i = 0; i < actual; i += 1) {
-      const angle = Math.random() * TAU;
-      const speed = (18 + Math.random() * 78) * power;
-      const life = 0.25 + Math.random() * 0.48;
-      game.particles.push({
-        x,
-        y,
-        vx: Math.cos(angle) * speed,
-        vy: Math.sin(angle) * speed - 18,
-        gravity: 160 + Math.random() * 120,
-        life,
-        maxLife: life,
-        size: 1 + Math.random() * 2.6,
-        color,
-        rotate: Math.random() * TAU,
+    if (monster.hp <= 0) {
+      monster.dead = true;
+      game.kills += 1;
+      game.points += MONSTER_REWARD;
+      syncPoints(true);
+      spawnMonsterDeathParticles(monster.x, monster.y);
+      game.texts.push({
+        x: monster.x,
+        y: monster.y + 0.2,
+        text: `+${MONSTER_REWARD}`,
+        life: 0.85,
+        maxLife: 0.85,
       });
     }
-    if (game.particles.length > 220) game.particles.splice(0, game.particles.length - 220);
   }
 
-  function floatText(text, x, y, color, size) {
-    game.floaters.push({
-      text,
+  /* --------------------------------------------------------------------------
+     Build mode
+     -------------------------------------------------------------------------- */
+
+  function findSupport(x, cursorY) {
+    let best = null;
+    for (const building of game.buildings) {
+      if (!building.built || building.type !== "platform") continue;
+      if (Math.abs(building.x - x) > 0.06) continue;
+      if (building.y < cursorY - 1.32 || building.y > cursorY + 0.36) continue;
+      if (!best || building.y > best.y) {
+        best = { kind: "platform", y: building.y, platform: building };
+      }
+    }
+
+    if (!best && cursorY <= 1.35) {
+      best = { kind: "ground", y: 0, platform: null };
+    }
+    return best;
+  }
+
+  function validateTower(x, support) {
+    if (!support) return { ok: false, reason: "support" };
+    if (game.points < COST.tower) return { ok: false, reason: "points" };
+    if (x < WORLD_LEFT + 0.5 || x > WORLD_RIGHT - 0.5) return { ok: false, reason: "bounds" };
+    if (support.y + 1.3 > WORLD_TOP + 0.4) return { ok: false, reason: "height" };
+    if (Math.abs(Math.abs(x) - PORTAL_X) < 0.92 && support.y < 2.3) {
+      return { ok: false, reason: "portal" };
+    }
+
+    for (const building of game.buildings) {
+      if (building.type === "platform") {
+        if (Math.abs(building.x - x) < 0.06 && building.y > support.y + 0.06 && building.y < support.y + 1.36) {
+          return { ok: false, reason: "overhead" };
+        }
+        continue;
+      }
+      if (Math.abs(building.x - x) < 0.8 && Math.abs(building.y - support.y) < 0.45) {
+        return { ok: false, reason: "occupied" };
+      }
+    }
+    return { ok: true, reason: "" };
+  }
+
+  function validatePlatform(x, y) {
+    if (game.points < COST.platform) return { ok: false, reason: "points" };
+    if (y < 0.8) return { ok: false, reason: "ground" };
+    if (y > WORLD_TOP - 0.2) return { ok: false, reason: "height" };
+    if (x < WORLD_LEFT + 0.5 || x > WORLD_RIGHT - 0.5) return { ok: false, reason: "bounds" };
+    if (Math.abs(Math.abs(x) - PORTAL_X) < 0.98 && y < 2.5) {
+      return { ok: false, reason: "portal" };
+    }
+
+    for (const building of game.buildings) {
+      if (building.type === "platform") {
+        if (Math.abs(building.x - x) < 0.98 && Math.abs(building.y - y) < 0.24) {
+          return { ok: false, reason: "occupied" };
+        }
+      } else if (
+        Math.abs(building.x - x) < 0.78 &&
+        y + 0.14 > building.y - 0.05 &&
+        y < building.y + 1.32
+      ) {
+        return { ok: false, reason: "occupied" };
+      }
+    }
+
+    if (
+      Math.abs(player.x - x) < 0.5 + PLAYER_HW &&
+      player.y + PLAYER_HH + 0.05 > y &&
+      player.y - PLAYER_HH - 0.05 < y + 0.14
+    ) {
+      return { ok: false, reason: "player" };
+    }
+    return { ok: true, reason: "" };
+  }
+
+  function getBuildPreview() {
+    if (!game.build.active || !mouse.inside || game.gameOver) return null;
+    const point = mouseWorld();
+    const tool = game.build.tool;
+
+    if (tool === "demolish") {
+      const target = findBuildingAt(point.x, point.y);
+      return {
+        tool,
+        target,
+        valid: Boolean(target),
+        x: point.x,
+        y: point.y,
+      };
+    }
+
+    if (tool === "platform") {
+      const x = tileCenter(point.x);
+      const y = Math.round(point.y * 2) / 2;
+      const check = validatePlatform(x, y);
+      return { tool, x, y, valid: check.ok, reason: check.reason };
+    }
+
+    const x = tileCenter(point.x);
+    const support = findSupport(x, point.y);
+    const check = validateTower(x, support);
+    return {
+      tool,
       x,
-      y,
-      color,
-      size,
-      life: 0.85,
-      maxLife: 0.85,
-    });
-    if (game.floaters.length > 20) game.floaters.shift();
+      y: support ? support.y : Math.round(point.y * 2) / 2,
+      support,
+      valid: check.ok,
+      reason: check.reason,
+    };
   }
 
-  function updateParticles(dt) {
-    for (const p of game.particles) {
-      p.life -= dt;
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.vy += p.gravity * dt;
-      p.vx *= Math.exp(-1.1 * dt);
-      p.rotate += dt * 4;
-    }
-    game.particles = game.particles.filter((p) => p.life > 0);
+  function applyBuildAction(wx, wy) {
+    if (!game.build.active || game.gameOver) return;
+    const tool = game.build.tool;
 
-    for (const f of game.floaters) {
-      f.life -= dt;
-      f.y -= 18 * dt;
-    }
-    game.floaters = game.floaters.filter((f) => f.life > 0);
-  }
-
-  /* ================================================================ */
-  /*  simulation                                                       */
-  /* ================================================================ */
-
-  function update(dt) {
-    if (!game || game.paused || game.over || game.deploying || game.removing) return;
-
-    if (game.transition) {
-      updateTransition(dt);
+    if (tool === "demolish") {
+      demolishAt(wx, wy);
       return;
     }
 
-    game.time += dt;
-
-    if (game.time >= game.nextWaveAt) {
-      spawnWave();
+    if (tool === "platform") {
+      const x = tileCenter(wx);
+      const y = Math.round(wy * 2) / 2;
+      const check = validatePlatform(x, y);
+      if (!check.ok) return;
+      spendPoints(COST.platform);
+      game.buildings.push({
+        id: game.nextBuildingId++,
+        type: "platform",
+        x,
+        y,
+        cost: COST.platform,
+        built: false,
+        progress: 0,
+        startedAt: performance.now(),
+        supportId: null,
+      });
+      spawnBuildStartParticles(x, y);
+      return;
     }
 
-    updatePortals();
-    updatePlayer(dt);
-    updateTowers(dt);
-    updateSpawnQueue();
-    updateEnemies(dt);
-    if (game.over) return;
-    updateBolts(dt);
-    updateParticles(dt);
-    updateHUD();
+    const x = tileCenter(wx);
+    const support = findSupport(x, wy);
+    const check = validateTower(x, support);
+    if (!check.ok) return;
+    spendPoints(COST.tower);
+    game.buildings.push({
+      id: game.nextBuildingId++,
+      type: "tower",
+      x,
+      y: support.y,
+      cost: COST.tower,
+      built: false,
+      progress: 0,
+      startedAt: performance.now(),
+      supportId: support.platform ? support.platform.id : null,
+      cooldown: 0.25,
+      angle: -0.12,
+      recoil: 0,
+    });
+    spawnBuildStartParticles(x, support.y);
   }
 
-  /* ================================================================ */
-  /*  hud update                                                       */
-  /* ================================================================ */
+  function spendPoints(amount) {
+    game.points = Math.max(0, game.points - amount);
+    syncPoints(true);
+    syncBuildAffordability();
+  }
 
-  function updateHUD(force = false) {
-    if (!game) return;
-
-    const countdown = Math.max(0, game.nextWaveAt - game.time);
-    setText(ui.countdown, formatClock(countdown));
-    setText(ui.waveNo, pad(game.wave));
-
-    const hostiles = game.red.enemies.length;
-    if (game.lane === "blue" && hostiles > 0) {
-      setText(ui.waveStatus, "红轴无人防守");
-    } else if (countdown <= 5) {
-      setText(ui.waveStatus, "下一波接近");
-    } else {
-      setText(ui.waveStatus, game.wave === 0 ? "首波准备" : "待命");
+  function findBuildingAt(x, y) {
+    for (let i = game.buildings.length - 1; i >= 0; i -= 1) {
+      const building = game.buildings[i];
+      if (building.type === "platform") {
+        if (Math.abs(x - building.x) <= 0.53 && y >= building.y - 0.2 && y <= building.y + 0.15) {
+          return building;
+        }
+      } else if (Math.abs(x - building.x) <= 0.52 && y >= building.y + 0.08 && y <= building.y + 1.3) {
+        return building;
+      }
     }
+    return null;
+  }
 
-    const cycleStart = game.wave === 0 ? 0 : game.nextWaveAt - CONFIG.WAVE_EVERY;
-    const cycleLength = game.wave === 0 ? CONFIG.FIRST_WAVE : CONFIG.WAVE_EVERY;
-    const progress = clamp((game.time - cycleStart) / Math.max(0.001, cycleLength), 0, 1);
-    ui.waveFill.style.transform = `scaleX(${progress.toFixed(4)})`;
+  function demolishAt(x, y) {
+    const target = findBuildingAt(x, y);
+    if (!target) return;
 
-    setText(ui.score, pad(game.score, 6));
-    setText(ui.mobileScore, pad(game.score, 6));
-    setText(ui.best, pad(Math.max(bestScore, game.best), 6));
-    setText(ui.towerCount, `${game.towers.length} / ${CONFIG.PAD_OFFSETS.length}`);
-
-    const healthChanged = Number(ui.coreNum.textContent) !== game.core || force;
-    if (healthChanged) updateIntegrity();
-
-    const showPrompt =
-      !game.transition &&
-      !game.paused &&
-      !game.over &&
-      !game.deploying &&
-      !game.removing &&
-      Math.abs(game.player.x - CONFIG.CENTER) <= CONFIG.RIFT_RADIUS;
-    ui.riftPrompt.classList.toggle("visible", showPrompt);
-    ui.touchRift.classList.toggle("near", showPrompt);
-    ui.touchGrapple.classList.toggle("active", !!game.grapple);
-
-    const showThreat =
-      game.lane === "blue" &&
-      !game.transition &&
-      !game.deploying &&
-      !game.removing &&
-      !game.over &&
-      (hostiles > 0 || game.red.portalOpen > 0.08);
-    ui.threatBadge.classList.toggle("visible", showThreat);
-    if (showThreat) {
-      const text = hostiles > 0 ? `${hostiles} 个目标` : "传送门展开";
-      setText(ui.threatText, text);
-      let urgent = false;
-      for (const e of game.red.enemies) {
-        if (Math.abs(e.x - CONFIG.CENTER) < 150) {
-          urgent = true;
-          break;
+    const removed = [];
+    removed.push(target);
+    if (target.type === "platform") {
+      for (const building of game.buildings) {
+        if (building.type === "tower" && building.supportId === target.id) {
+          removed.push(building);
         }
       }
-      ui.threatBadge.classList.toggle("urgent", urgent);
     }
 
-    const ready = game.lane === "red" ? 1 - clamp(game.player.cooldown / CONFIG.ATTACK_INTERVAL, 0, 1) : 0;
-    ui.chargeFill.style.transform = `scaleX(${ready.toFixed(3)})`;
-    setText(
-      ui.weaponState,
-      game.lane === "blue" ? "待命" : game.grapple ? "勾爪牵引" : game.player.target ? "锁定中" : "每秒 1 发"
-    );
+    const removedIds = new Set(removed.map((building) => building.id));
+    let refund = 0;
+    for (const building of removed) {
+      refund += Math.floor(building.cost * REFUND_RATE);
+    }
+    game.buildings = game.buildings.filter((building) => !removedIds.has(building.id));
+    if (refund > 0) {
+      game.points += refund;
+      syncPoints(true);
+      for (const building of removed) {
+        spawnDemolishParticles(building.x, building.y);
+      }
+      game.texts.push({
+        x,
+        y: y + 0.25,
+        text: `+${refund}`,
+        life: 0.9,
+        maxLife: 0.9,
+      });
+    }
+    syncBuildAffordability();
+  }
 
-    if (force) {
-      updateLaneChrome();
-      updateIntegrity();
+  /* --------------------------------------------------------------------------
+     Effects
+     -------------------------------------------------------------------------- */
+
+  function addParticle(particle) {
+    if (game.particles.length > 420) game.particles.shift();
+    game.particles.push(particle);
+  }
+
+  function spawnMuzzleParticles(x, y, dir, small) {
+    const count = small ? 2 : 3;
+    for (let i = 0; i < count; i += 1) {
+      const a = Math.atan2(dir.y, dir.x) + (Math.random() - 0.5) * 0.85;
+      const speed = 1.2 + Math.random() * (small ? 1.2 : 2);
+      addParticle({
+        x,
+        y,
+        vx: Math.cos(a) * speed,
+        vy: Math.sin(a) * speed,
+        life: 0.14 + Math.random() * 0.08,
+        maxLife: 0.22,
+        size: 0.025 + Math.random() * 0.02,
+        gravity: 0,
+        type: "dot",
+      });
     }
   }
 
-  /* ================================================================ */
-  /*  rendering — background                                           */
-  /* ================================================================ */
+  function spawnGroundHitParticles(x) {
+    for (let i = 0; i < 3; i += 1) {
+      addParticle({
+        x,
+        y: 0.02,
+        vx: (Math.random() - 0.5) * 3.2,
+        vy: 1.2 + Math.random() * 2,
+        life: 0.16 + Math.random() * 0.12,
+        maxLife: 0.3,
+        size: 0.025,
+        gravity: -16,
+        type: "dot",
+      });
+    }
+  }
 
-  function drawBackground() {
-    ctx.fillStyle = C.bg;
+  function spawnMonsterHitParticles(x, y) {
+    for (let i = 0; i < 3; i += 1) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 1.5 + Math.random() * 2.5;
+      addParticle({
+        x,
+        y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        life: 0.18 + Math.random() * 0.15,
+        maxLife: 0.35,
+        size: 0.025 + Math.random() * 0.025,
+        gravity: -10,
+        type: "square",
+        rot: Math.random() * Math.PI,
+        vr: (Math.random() - 0.5) * 8,
+      });
+    }
+  }
+
+  function spawnMonsterDeathParticles(x, y) {
+    for (let i = 0; i < 8; i += 1) {
+      const angle = (i / 8) * Math.PI * 2 + Math.random() * 0.4;
+      const speed = 2.2 + Math.random() * 3.6;
+      addParticle({
+        x,
+        y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed + 1.5,
+        life: 0.38 + Math.random() * 0.36,
+        maxLife: 0.74,
+        size: 0.04 + Math.random() * 0.05,
+        gravity: -15,
+        type: Math.random() > 0.5 ? "square" : "dot",
+        rot: Math.random() * Math.PI,
+        vr: (Math.random() - 0.5) * 10,
+      });
+    }
+  }
+
+  function spawnPlayerHitParticles(x, y) {
+    for (let i = 0; i < 4; i += 1) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 1.5 + Math.random() * 2.5;
+      addParticle({
+        x,
+        y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        life: 0.2 + Math.random() * 0.2,
+        maxLife: 0.4,
+        size: 0.03 + Math.random() * 0.02,
+        gravity: -12,
+        type: "dot",
+      });
+    }
+  }
+
+  function spawnBuildStartParticles(x, y) {
+    for (let i = 0; i < 4; i += 1) {
+      addParticle({
+        x: x + (Math.random() - 0.5) * 0.8,
+        y: y + Math.random() * 0.3,
+        vx: (Math.random() - 0.5) * 1.2,
+        vy: 0.4 + Math.random() * 0.8,
+        life: 0.35,
+        maxLife: 0.35,
+        size: 0.025,
+        gravity: 0,
+        type: "dot",
+      });
+    }
+  }
+
+  function spawnBuildCompleteParticles(building) {
+    for (let i = 0; i < 5; i += 1) {
+      addParticle({
+        x: building.x + (Math.random() - 0.5) * 0.8,
+        y: building.y + 0.2 + Math.random() * 0.5,
+        vx: (Math.random() - 0.5) * 2,
+        vy: 0.7 + Math.random() * 1.2,
+        life: 0.36,
+        maxLife: 0.36,
+        size: 0.025,
+        gravity: -3,
+        type: "dot",
+      });
+    }
+  }
+
+  function spawnDemolishParticles(x, y) {
+    for (let i = 0; i < 5; i += 1) {
+      addParticle({
+        x: x + (Math.random() - 0.5) * 0.7,
+        y: y + 0.2 + Math.random() * 0.4,
+        vx: (Math.random() - 0.5) * 3,
+        vy: Math.random() * 2,
+        life: 0.3,
+        maxLife: 0.3,
+        size: 0.03,
+        gravity: -12,
+        type: "square",
+        rot: Math.random() * Math.PI,
+        vr: (Math.random() - 0.5) * 9,
+      });
+    }
+  }
+
+  function updateEffects(dt) {
+    for (const particle of game.particles) {
+      particle.life -= dt;
+      particle.vy += (particle.gravity || 0) * dt;
+      particle.x += particle.vx * dt;
+      particle.y += particle.vy * dt;
+      particle.rot = (particle.rot || 0) + (particle.vr || 0) * dt;
+    }
+    game.particles = game.particles.filter((particle) => particle.life > 0);
+
+    for (const text of game.texts) {
+      text.life -= dt;
+      text.y += 0.7 * dt;
+    }
+    game.texts = game.texts.filter((text) => text.life > 0);
+  }
+
+  /* --------------------------------------------------------------------------
+     Rendering
+     -------------------------------------------------------------------------- */
+
+  function render() {
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.fillStyle = COLORS.white;
     ctx.fillRect(0, 0, W, H);
 
-    const step = 64;
-    const offset = -((game.camera.x * zoom * 0.06) % step);
-    ctx.strokeStyle = rgba(C.ink, 0.035);
-    ctx.lineWidth = 1;
-    for (let x = offset; x < W; x += step) {
-      ctx.beginPath();
-      ctx.moveTo(Math.round(x) + 0.5, 0);
-      ctx.lineTo(Math.round(x) + 0.5, H);
-      ctx.stroke();
-    }
-    for (let y = 0; y < H; y += step) {
-      ctx.beginPath();
-      ctx.moveTo(0, Math.round(y) + 0.5);
-      ctx.lineTo(W, Math.round(y) + 0.5);
-      ctx.stroke();
-    }
+    ctx.save();
+    ctx.transform(scale, 0, 0, -scale, W / 2 - camX * scale, H / 2);
+    drawGrid();
+    drawAxes();
+    ctx.restore();
 
-    // Sparse parallax frames made from straight lines only.
-    const shift = -((game.camera.x * zoom * 0.15) % 460);
-    ctx.strokeStyle = rgba(C.ink, 0.055);
-    for (let i = -1; i < Math.ceil(W / 460) + 2; i += 1) {
-      const x = shift + i * 460;
-      const y = H * 0.25 + ((i + 2) % 3) * 30;
-      ctx.strokeRect(Math.round(x) + 0.5, Math.round(y) + 0.5, 128, 128);
-    }
-
-    ctx.strokeStyle = rgba(C.ink, 0.06);
-    ctx.beginPath();
-    ctx.moveTo(0, Math.round(H * 0.41) + 0.5);
-    ctx.lineTo(W, Math.round(H * 0.41) + 0.5);
-    ctx.stroke();
-
-    // Small registration ticks at the frame edges.
-    ctx.strokeStyle = rgba(C.ink, 0.18);
-    const edge = 14;
-    const tick = 6;
-    for (const x of [edge, W - edge]) {
-      ctx.beginPath();
-      ctx.moveTo(x + 0.5, edge);
-      ctx.lineTo(x + 0.5, edge + tick);
-      ctx.stroke();
-    }
-    for (const y of [edge, H - edge]) {
-      ctx.beginPath();
-      ctx.moveTo(edge, y + 0.5);
-      ctx.lineTo(edge + tick, y + 0.5);
-      ctx.stroke();
-    }
-  }
-
-  /* ================================================================ */
-  /*  rendering — world                                                */
-  /* ================================================================ */
-
-  function drawWorld() {
-    drawCrossGuide();
-    drawPlatform();
-    if (game.lane === "red") {
-      drawEndPortals();
-    } else {
-      drawEconomyGrid();
-    }
-    drawRift();
-    if (game.lane === "red") {
-      drawTowers();
-      drawSlimes();
-    } else {
-      drawSlimes();
-      drawTowers();
-    }
-    drawPlayer();
-    drawGrapple();
-    if (game.lane === "red") drawBolts();
-    drawParticles();
-    drawFloaters();
-  }
-
-  function drawGrapple() {
-    if (!game.grapple) return;
-    const mount = crossbowMount();
-    const g = game.grapple;
-    const dx = g.anchorX - mount.x;
-    const dy = g.anchorY - mount.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist < 2) return;
-    const ux = dx / dist;
-    const uy = dy / dist;
+    drawCoordinateLabels();
 
     ctx.save();
-    ctx.strokeStyle = C.ink;
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(mount.x, mount.y);
-    ctx.lineTo(g.anchorX, g.anchorY);
-    ctx.stroke();
+    ctx.transform(scale, 0, 0, -scale, W / 2 - camX * scale, H / 2);
+    drawPortals();
+    drawPlatforms();
+    drawTowers();
+    drawMonsters();
+    drawBolts();
+    drawGrapple();
+    drawPlayer();
+    drawParticles();
+    drawBuildOverlayWorld();
+    ctx.restore();
 
-    // Small chain ticks.
-    ctx.lineWidth = 1;
-    for (let d = 24; d < dist - 8; d += 26) {
-      const x = mount.x + ux * d;
-      const y = mount.y + uy * d;
+    drawFloatingTexts();
+    drawBuildOverlayScreen();
+    drawReticle();
+  }
+
+  function drawGrid() {
+    const left = camX - HALF_VIEW;
+    const right = camX + HALF_VIEW;
+    const startX = Math.floor(left);
+    const endX = Math.ceil(right);
+
+    for (let x = startX; x <= endX; x += 1) {
+      if (x === 0) continue;
+      const major = x % 4 === 0;
+      ctx.strokeStyle = major ? COLORS.gridMajor : COLORS.grid;
+      ctx.lineWidth = px(major ? 1 : 0.8);
       ctx.beginPath();
-      ctx.moveTo(x - uy * 3, y + ux * 3);
-      ctx.lineTo(x + uy * 3, y - ux * 3);
+      ctx.moveTo(x, -HALF_VIEW);
+      ctx.lineTo(x, HALF_VIEW);
       ctx.stroke();
     }
 
-    // Hook.
-    ctx.fillStyle = C.ink;
+    for (let y = -HALF_VIEW; y <= HALF_VIEW; y += 1) {
+      if (y === 0) continue;
+      const major = y % 4 === 0;
+      ctx.strokeStyle = major ? COLORS.gridMajor : COLORS.grid;
+      ctx.lineWidth = px(major ? 1 : 0.8);
+      ctx.beginPath();
+      ctx.moveTo(left, y);
+      ctx.lineTo(right, y);
+      ctx.stroke();
+    }
+  }
+
+  function drawAxes() {
+    // Red x-axis
+    ctx.strokeStyle = COLORS.red;
+    ctx.lineWidth = px(2.15);
+    ctx.lineCap = "butt";
     ctx.beginPath();
-    ctx.moveTo(g.anchorX, g.anchorY);
-    ctx.lineTo(g.anchorX - ux * 9 - uy * 4, g.anchorY - uy * 9 + ux * 4);
-    ctx.lineTo(g.anchorX - ux * 9 + uy * 4, g.anchorY - uy * 9 - ux * 4);
+    ctx.moveTo(camX - HALF_VIEW, 0);
+    ctx.lineTo(camX + HALF_VIEW, 0);
+    ctx.stroke();
+
+    // Blue y-axis
+    ctx.strokeStyle = COLORS.blue;
+    ctx.beginPath();
+    ctx.moveTo(0, -HALF_VIEW);
+    ctx.lineTo(0, HALF_VIEW);
+    ctx.stroke();
+
+    ctx.fillStyle = COLORS.red;
+    const arrowX = camX + HALF_VIEW - 0.18;
+    ctx.beginPath();
+    ctx.moveTo(arrowX + 0.18, 0);
+    ctx.lineTo(arrowX - 0.12, 0.16);
+    ctx.lineTo(arrowX - 0.12, -0.16);
     ctx.closePath();
     ctx.fill();
 
-    ctx.fillStyle = C.red;
-    ctx.fillRect(g.anchorX - 2, g.anchorY - 2, 4, 4);
-    ctx.restore();
-  }
-
-  function drawCrossGuide() {
-    const color = laneColor(otherLane(game.lane));
-    ctx.save();
-    ctx.strokeStyle = rgba(color, 0.22);
-    ctx.lineWidth = 1;
+    ctx.fillStyle = COLORS.blue;
+    const arrowY = HALF_VIEW - 0.18;
     ctx.beginPath();
-    ctx.moveTo(CONFIG.CENTER + 0.5, groundY - 320);
-    ctx.lineTo(CONFIG.CENTER + 0.5, groundY - CONFIG.RIFT_HEIGHT - 8);
-    ctx.stroke();
+    ctx.moveTo(0, arrowY + 0.18);
+    ctx.lineTo(-0.16, arrowY - 0.12);
+    ctx.lineTo(0.16, arrowY - 0.12);
+    ctx.closePath();
+    ctx.fill();
 
-    ctx.fillStyle = rgba(color, 0.6);
-    ctx.fillRect(CONFIG.CENTER - 2, groundY - 326, 5, 5);
-
-    for (let i = 0; i < 5; i += 1) {
-      const y = groundY - 290 + i * 40;
-      ctx.strokeStyle = rgba(color, 0.18);
+    // Small ticks
+    ctx.strokeStyle = "rgba(11,11,11,0.16)";
+    ctx.lineWidth = px(1);
+    for (let x = Math.floor(camX - HALF_VIEW); x <= Math.ceil(camX + HALF_VIEW); x += 1) {
+      if (x === 0) continue;
+      const size = x % 2 === 0 ? 0.1 : 0.055;
       ctx.beginPath();
-      ctx.moveTo(CONFIG.CENTER - 4, y + 0.5);
-      ctx.lineTo(CONFIG.CENTER + 5, y + 0.5);
+      ctx.moveTo(x, -size);
+      ctx.lineTo(x, size);
       ctx.stroke();
     }
-    ctx.restore();
-  }
-
-  function drawPlatform() {
-    const accent = laneColor(game.lane);
-    const left = CONFIG.PORTAL_L - 32;
-    const right = CONFIG.PORTAL_R + 32;
-
-    ctx.save();
-    ctx.fillStyle = rgba(accent, 0.055);
-    ctx.fillRect(left, groundY + 1, right - left, 28);
-    ctx.fillStyle = accent;
-    ctx.fillRect(left, groundY - 2, right - left, 3);
-    ctx.fillStyle = C.ink;
-    ctx.fillRect(left, groundY + 1, right - left, 8);
-
-    ctx.strokeStyle = rgba(C.ink, 0.2);
-    ctx.lineWidth = 1;
-    for (let x = left; x <= right; x += 80) {
-      const major = Math.round(x - left) % 320 === 0;
+    for (let y = -HALF_VIEW; y <= HALF_VIEW; y += 1) {
+      if (y === 0) continue;
+      const size = y % 2 === 0 ? 0.1 : 0.055;
       ctx.beginPath();
-      ctx.moveTo(x + 0.5, groundY + 8);
-      ctx.lineTo(x + 0.5, groundY + (major ? 18 : 12));
+      ctx.moveTo(-size, y);
+      ctx.lineTo(size, y);
       ctx.stroke();
     }
-
-    ctx.strokeStyle = rgba(C.ink, 0.1);
-    ctx.beginPath();
-    ctx.moveTo(left, groundY + 27.5);
-    ctx.lineTo(right, groundY + 27.5);
-    ctx.stroke();
-
-    // Solid end caps make the platform a compact object rather than a rule.
-    ctx.fillStyle = C.ink;
-    ctx.fillRect(left - 1, groundY - 8, 3, 18);
-    ctx.fillRect(right - 2, groundY - 8, 3, 18);
-    ctx.restore();
   }
 
-  function drawEndPortals() {
-    const open = game.red.portalOpen;
-    const width = 2 + open * 28;
-    const height = CONFIG.PORTAL_HEIGHT;
-
-    for (const side of ["left", "right"]) {
-      const x = side === "left" ? CONFIG.PORTAL_L : CONFIG.PORTAL_R;
-      const label = side === "left" ? "左门" : "右门";
-
-      ctx.save();
-      ctx.fillStyle = C.ink;
-      ctx.fillRect(x - width / 2, groundY - height, width, height);
-
-      if (open > 0.05) {
-        ctx.fillStyle = rgba(C.bg, 0.72 * open);
-        ctx.fillRect(x - 0.5, groundY - height + 8, 1, height - 16);
-      }
-
-      ctx.fillStyle = rgba(C.ink, 0.62);
-      ctx.font = `8px ${SANS}`;
-      ctx.textAlign = "center";
-      ctx.fillText(label, x, groundY - height - 9);
-
-      const portalActive = game.red.portalOpen > 0.05 && game.wave > 0;
-      const perPortal = waveEnemyCount(portalActive ? game.wave : game.wave + 1);
-      ctx.fillStyle = rgba(C.ink, 0.34);
-      ctx.font = `7.5px ${SANS}`;
-      ctx.fillText(`每门 ${perPortal}只 · 5血`, x, groundY + 21);
-      ctx.restore();
-    }
-  }
-
-  function drawEconomyGrid() {
-    const pads = CONFIG.PAD_OFFSETS;
-    const padHalf = 10;
-    const cy = groundY - CONFIG.PAD_TOP;
-
-    ctx.save();
-    ctx.strokeStyle = C.blue;
-    ctx.fillStyle = C.blue;
-    ctx.lineWidth = 1;
-
-    for (let i = 0; i < pads.length; i += 1) {
-      const x = CONFIG.CENTER + pads[i];
-      const tower = towerAtPad(i);
-      const hovered = game.hoverPad === i && !tower;
-
-      if (!tower) {
-        ctx.strokeStyle = hovered ? C.ink : C.blue;
-        ctx.lineWidth = hovered ? 2 : 1;
-        ctx.strokeRect(x - padHalf + 0.5, cy - padHalf + 0.5, padHalf * 2, padHalf * 2);
-
-        ctx.beginPath();
-        ctx.moveTo(x - 4, cy);
-        ctx.lineTo(x + 4, cy);
-        ctx.moveTo(x, cy - 4);
-        ctx.lineTo(x, cy + 4);
-        ctx.stroke();
-      }
-
-      ctx.fillStyle = rgba(C.blue, 0.78);
-      ctx.font = `8px ${SANS}`;
-      ctx.textAlign = "center";
-      ctx.fillText(tower ? `节点 ${i + 1} · 虚影` : `节点 ${i + 1}`, x, groundY + 23);
-
-      if (hovered) {
-        ctx.fillStyle = C.ink;
-        ctx.font = `8px ${SANS}`;
-        ctx.fillText("右键部署", x, cy - padHalf - 10);
-      }
-    }
-
-    ctx.fillStyle = rgba(C.blue, 0.8);
-    ctx.font = `8.5px ${SANS}`;
+  function drawCoordinateLabels() {
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.fillStyle = "#b8b4aa";
+    ctx.font = "8px " + getComputedStyle(document.body).fontFamily;
     ctx.textAlign = "center";
-    ctx.fillText("经济 / 升级区", CONFIG.CENTER, groundY - 170);
+    ctx.textBaseline = "top";
 
-    ctx.fillStyle = rgba(C.blue, 0.6);
-    ctx.font = `8px ${SANS}`;
-    ctx.fillText(
-      coarsePointer ? "轻触节点部署 / 拆除 · 箭塔 400 点" : "右键节点部署 / 拆除 · 箭塔 400 点",
-      CONFIG.CENTER,
-      groundY - 152
-    );
-    ctx.fillText("红轴投影 · 位置同步", CONFIG.CENTER, groundY - 134);
+    const start = Math.ceil((camX - HALF_VIEW) / 2) * 2;
+    const end = camX + HALF_VIEW;
+    for (let x = start; x <= end; x += 2) {
+      if (x === 0) continue;
+      const screen = worldToScreen(x, 0);
+      if (screen.x < 18 || screen.x > W - 18) continue;
+      ctx.fillText(String(x), screen.x, screen.y + 10);
+    }
 
-    ctx.strokeStyle = rgba(C.blue, 0.32);
-    ctx.lineWidth = 1;
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    const axisX = worldToScreen(0, 0).x;
+    for (let y = -HALF_VIEW + 2; y <= HALF_VIEW - 2; y += 2) {
+      if (y === 0) continue;
+      const screen = worldToScreen(0, y);
+      if (screen.y < 26 || screen.y > H - 20) continue;
+      ctx.fillText(String(y), axisX - 9, screen.y);
+    }
+
+    // Axis letters
+    ctx.font = 'italic 13px "Times New Roman", serif';
+    ctx.fillStyle = COLORS.red;
+    ctx.textAlign = "right";
+    ctx.textBaseline = "bottom";
+    ctx.fillText("x", W - 10, H / 2 - 8);
+
+    ctx.fillStyle = COLORS.blue;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.fillText("y", axisX + 9, 14);
+  }
+
+  function drawPortals() {
+    const amount = smoothstep(clamp(game.portalAmount, 0, 1));
+    const width = lerp(0.055, PORTAL_VISIBLE_WIDTH, amount);
+    const height = lerp(PORTAL_HEIGHT - 0.15, PORTAL_HEIGHT, amount);
+
+    ctx.fillStyle = "#000";
+    for (const side of [-1, 1]) {
+      const x = side * PORTAL_X;
+      ctx.fillRect(x - width / 2, 0, width, height);
+    }
+  }
+
+  function drawPlatforms() {
+    for (const building of game.buildings) {
+      if (building.type !== "platform") continue;
+      const x = building.x;
+      const y = building.y;
+      if (!building.built) {
+        drawConstructionPlatform(x, y, building.progress);
+        continue;
+      }
+
+      ctx.fillStyle = COLORS.white;
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = px(1.55);
+      ctx.beginPath();
+      ctx.rect(x - 0.5, y - 0.13, 1, 0.13);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = "rgba(11,11,11,0.46)";
+      ctx.lineWidth = px(1);
+      ctx.beginPath();
+      ctx.moveTo(x - 0.5, y - 0.075);
+      ctx.lineTo(x + 0.5, y - 0.075);
+      ctx.stroke();
+
+      // Small bracket ticks at the ends.
+      ctx.strokeStyle = "rgba(11,11,11,0.38)";
+      ctx.beginPath();
+      ctx.moveTo(x - 0.43, y - 0.145);
+      ctx.lineTo(x - 0.43, y - 0.23);
+      ctx.moveTo(x + 0.43, y - 0.145);
+      ctx.lineTo(x + 0.43, y - 0.23);
+      ctx.stroke();
+    }
+  }
+
+  function drawConstructionPlatform(x, y, progress) {
+    ctx.save();
+    ctx.strokeStyle = "rgba(11,11,11,0.43)";
+    ctx.lineWidth = px(1);
+    ctx.setLineDash([px(3), px(3)]);
     ctx.beginPath();
-    ctx.moveTo(CONFIG.CENTER - 250, groundY - 120.5);
-    ctx.lineTo(CONFIG.CENTER + 250, groundY - 120.5);
+    ctx.rect(x - 0.5, y - 0.13, 1, 0.13);
     ctx.stroke();
+    ctx.setLineDash([]);
+    drawProgressBar(x, y - 0.28, progress);
     ctx.restore();
   }
 
   function drawTowers() {
-    for (const tower of game.towers) {
-      drawTower(tower, game.lane === "blue");
+    for (const building of game.buildings) {
+      if (building.type !== "tower") continue;
+      if (!building.built) {
+        drawConstructionTower(building);
+        continue;
+      }
+      drawTower(building, 1);
     }
   }
 
-  function drawTower(tower, ghost) {
-    const x = tower.x;
-    const base = groundY;
-    const bodyW = CONFIG.TOWER_W;
-    const bodyH = CONFIG.TOWER_H;
-    const color = ghost ? C.blue : C.ink;
-
+  function drawTower(building, alpha) {
+    const x = building.x;
+    const base = building.y;
     ctx.save();
-    if (ghost) {
-      ctx.globalAlpha = 0.9;
-    }
+    ctx.globalAlpha = alpha;
 
-    ctx.strokeStyle = color;
-    ctx.fillStyle = ghost ? rgba(C.blue, 0.18) : C.ink;
-    ctx.lineWidth = ghost ? 1.3 : 1.2;
+    // Footprint line, barely there.
+    ctx.strokeStyle = "rgba(11,11,11,0.24)";
+    ctx.lineWidth = px(1);
+    ctx.beginPath();
+    ctx.moveTo(x - 0.5, base + 0.03);
+    ctx.lineTo(x + 0.5, base + 0.03);
+    ctx.stroke();
 
-    // Wide base.
-    ctx.fillRect(x - bodyW / 2, base - 12, bodyW, 12);
-    // Slim upper body.
-    ctx.fillRect(x - 5, base - bodyH, 10, bodyH - 12);
-    // Arrow slit.
-    ctx.fillStyle = ghost ? C.blue : C.red;
-    ctx.fillRect(x - 3, base - bodyH + 6, 6, 2);
+    // Plinth
+    ctx.fillStyle = COLORS.white;
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = px(1.6);
+    ctx.beginPath();
+    ctx.rect(x - 0.42, base + 0.035, 0.84, 0.105);
+    ctx.fill();
+    ctx.stroke();
 
-    if (ghost) {
-      ctx.strokeStyle = C.blue;
-      ctx.strokeRect(x - bodyW / 2 + 0.5, base - 11.5, bodyW - 1, 11);
-      ctx.strokeRect(x - 4.5, base - bodyH + 0.5, 9, bodyH - 12);
-      ctx.fillStyle = C.blue;
-      ctx.font = `8px ${SANS}`;
-      ctx.textAlign = "center";
-      ctx.fillText("虚影", x, base - bodyH - 7);
-    } else {
-      // Small rotating bolt guide on top.
-      const mountY = base - bodyH - 1;
-      ctx.translate(x, mountY);
-      ctx.rotate(tower.aim);
-      ctx.translate(-tower.recoil * 1.2, 0);
-      ctx.strokeStyle = C.ink;
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(-1, 0);
-      ctx.lineTo(11, 0);
-      ctx.stroke();
-      ctx.strokeStyle = C.red;
-      ctx.beginPath();
-      ctx.moveTo(7, 0);
-      ctx.lineTo(13, 0);
-      ctx.stroke();
-    }
+    // Shaft
+    ctx.fillStyle = COLORS.white;
+    ctx.beginPath();
+    ctx.rect(x - 0.27, base + 0.14, 0.54, 0.73);
+    ctx.fill();
+    ctx.stroke();
 
+    // A quiet geometric detail.
+    ctx.strokeStyle = "rgba(11,11,11,0.36)";
+    ctx.lineWidth = px(1);
+    ctx.beginPath();
+    ctx.moveTo(x - 0.27, base + 0.35);
+    ctx.lineTo(x + 0.27, base + 0.35);
+    ctx.stroke();
+
+    // Ballista head
+    const headY = base + 1.04;
+    ctx.fillStyle = COLORS.white;
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = px(1.65);
+    ctx.beginPath();
+    ctx.arc(x, headY, 0.255, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    drawCrossbowMechanism(x, headY, building.angle || -0.12, 0.72, building.recoil || 0);
     ctx.restore();
   }
 
-  function drawRift() {
-    const x = CONFIG.CENTER;
-    const base = groundY + 2;
-    const h = CONFIG.RIFT_HEIGHT;
-    const top = base - h;
-
+  function drawConstructionTower(building) {
+    const x = building.x;
+    const base = building.y;
     ctx.save();
-    ctx.fillStyle = C.ink;
+    ctx.strokeStyle = "rgba(11,11,11,0.45)";
+    ctx.fillStyle = "rgba(255,255,255,0.45)";
+    ctx.lineWidth = px(1);
+    ctx.setLineDash([px(3), px(3)]);
     ctx.beginPath();
-    ctx.moveTo(x - 4, base);
-    ctx.lineTo(x - 8, base - h * 0.14);
-    ctx.lineTo(x - 3, base - h * 0.28);
-    ctx.lineTo(x - 7, base - h * 0.44);
-    ctx.lineTo(x - 2, base - h * 0.6);
-    ctx.lineTo(x - 6, base - h * 0.76);
-    ctx.lineTo(x - 1, top);
-    ctx.lineTo(x + 4, base - h * 0.78);
-    ctx.lineTo(x + 2, base - h * 0.61);
-    ctx.lineTo(x + 7, base - h * 0.44);
-    ctx.lineTo(x + 3, base - h * 0.27);
-    ctx.lineTo(x + 8, base - h * 0.13);
-    ctx.lineTo(x + 4, base);
-    ctx.closePath();
+    ctx.rect(x - 0.5, base, 1, 1.05);
     ctx.fill();
-
-    ctx.strokeStyle = rgba(C.bg, 0.62);
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(x - 1, base - 4);
-    ctx.lineTo(x - 3, base - h * 0.17);
-    ctx.lineTo(x + 1, base - h * 0.31);
-    ctx.lineTo(x - 2, base - h * 0.47);
-    ctx.lineTo(x + 2, base - h * 0.63);
-    ctx.lineTo(x - 1, base - h * 0.8);
-    ctx.lineTo(x + 2, base - h * 0.95);
     ctx.stroke();
 
-    // Small angular branches make the shape read as a crack, not a beam.
-    ctx.strokeStyle = C.ink;
-    ctx.lineWidth = 1;
+    ctx.setLineDash([]);
+    ctx.strokeStyle = "rgba(11,11,11,0.35)";
     ctx.beginPath();
-    ctx.moveTo(x - 4, base - h * 0.35);
-    ctx.lineTo(x - 16, base - h * 0.43);
-    ctx.lineTo(x - 21, base - h * 0.41);
-    ctx.moveTo(x + 4, base - h * 0.54);
-    ctx.lineTo(x + 15, base - h * 0.6);
-    ctx.lineTo(x + 20, base - h * 0.68);
-    ctx.moveTo(x - 4, base - h * 0.77);
-    ctx.lineTo(x - 11, base - h * 0.85);
+    ctx.moveTo(x - 0.3, base + 0.1);
+    ctx.lineTo(x + 0.3, base + 0.95);
+    ctx.moveTo(x + 0.3, base + 0.1);
+    ctx.lineTo(x - 0.3, base + 0.95);
     ctx.stroke();
-
-    ctx.fillStyle = C.ink;
-    ctx.beginPath();
-    ctx.moveTo(x - 18, base);
-    ctx.lineTo(x - 8, base - 6);
-    ctx.lineTo(x + 1, base - 2);
-    ctx.lineTo(x + 11, base - 7);
-    ctx.lineTo(x + 18, base);
-    ctx.closePath();
-    ctx.fill();
-
-    if (game.core <= 3) {
-      ctx.strokeStyle = C.red;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(x + 4, base - h * 0.18);
-      ctx.lineTo(x + 11, base - h * 0.24);
-      ctx.lineTo(x + 7, base - h * 0.32);
-      ctx.stroke();
-    }
-
+    drawProgressBar(x, base + 1.22, building.progress);
     ctx.restore();
   }
 
-  function drawSlimes() {
-    if (game.lane === "red") {
-      for (const enemy of game.red.enemies) {
-        const spawnT = enemy.phase === "spawn" ? clamp(enemy.age / 0.28, 0, 1) : 1;
-        const scale = 0.25 + easeOutCubic(spawnT) * 0.75;
-        const x = enemy.x;
-        const y = groundY - enemy.radius;
+  function drawCrossbowMechanism(x, y, angle, size, recoil) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    const back = recoil * 0.06;
+    ctx.strokeStyle = COLORS.ink;
+    ctx.fillStyle = COLORS.ink;
+    ctx.lineWidth = px(1.3);
+    ctx.lineCap = "round";
 
-        ctx.save();
-        ctx.globalAlpha = 0.35 + spawnT * 0.65;
-        ctx.translate(x, y);
-        ctx.scale(scale, scale);
+    // Stock
+    ctx.beginPath();
+    ctx.moveTo(-0.03 + back, 0);
+    ctx.lineTo(size * 0.66 + back, 0);
+    ctx.stroke();
 
-        ctx.fillStyle = C.ink;
-        ctx.beginPath();
-        ctx.arc(0, 0, enemy.radius, 0, TAU);
-        ctx.fill();
+    // Limbs
+    ctx.beginPath();
+    ctx.moveTo(size * 0.35 + back, 0);
+    ctx.lineTo(size * 0.53 + back, 0.19);
+    ctx.moveTo(size * 0.35 + back, 0);
+    ctx.lineTo(size * 0.53 + back, -0.19);
+    ctx.stroke();
 
-        if (enemy.hitFlash > 0) {
-          const a = enemy.hitFlash / 0.18;
-          ctx.strokeStyle = rgba(C.bg, a * 0.9);
-          ctx.lineWidth = 1.5;
+    // String
+    ctx.lineWidth = px(0.8);
+    ctx.beginPath();
+    ctx.moveTo(size * 0.53 + back, 0.19);
+    ctx.lineTo(size * 0.3 + back, 0);
+    ctx.lineTo(size * 0.53 + back, -0.19);
+    ctx.stroke();
+
+    // Bolt
+    ctx.lineWidth = px(1);
+    ctx.beginPath();
+    ctx.moveTo(size * 0.22 + back, 0);
+    ctx.lineTo(size * 0.74 + back, 0);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(size * 0.74 + back, 0);
+    ctx.lineTo(size * 0.67 + back, 0.055);
+    ctx.lineTo(size * 0.67 + back, -0.055);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawProgressBar(x, y, progress) {
+    const width = 0.78;
+    ctx.save();
+    ctx.strokeStyle = "rgba(11,11,11,0.2)";
+    ctx.lineWidth = px(2);
+    ctx.beginPath();
+    ctx.moveTo(x - width / 2, y);
+    ctx.lineTo(x + width / 2, y);
+    ctx.stroke();
+    ctx.strokeStyle = COLORS.ink;
+    ctx.beginPath();
+    ctx.moveTo(x - width / 2, y);
+    ctx.lineTo(x - width / 2 + width * clamp(progress || 0, 0, 1), y);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawMonsters() {
+    for (const monster of game.monsters) {
+      if (monster.dead) continue;
+      const scaleIn = smoothstep(clamp(monster.spawnT, 0, 1));
+      const r = monster.r * (0.42 + 0.58 * scaleIn);
+      ctx.save();
+      ctx.translate(monster.x, monster.y);
+      ctx.fillStyle = "#000";
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Five white pips are the HP.
+      if (scaleIn > 0.6) {
+        ctx.fillStyle = "#fff";
+        const pipR = px(1.65);
+        for (let i = 0; i < monster.hp; i += 1) {
+          const offset = (i - (monster.hp - 1) / 2) * 0.105;
           ctx.beginPath();
-          ctx.arc(0, 0, enemy.radius + 2, 0, TAU);
-          ctx.stroke();
+          ctx.arc(offset, 0.015, pipR, 0, Math.PI * 2);
+          ctx.fill();
         }
-        ctx.restore();
       }
 
-      if (game.player.target && !game.player.target.dead) {
-        drawTargetBracket(game.player.target);
+      if (monster.flash > 0.02) {
+        ctx.strokeStyle = `rgba(255,255,255,${0.5 * monster.flash})`;
+        ctx.lineWidth = px(1.5);
+        ctx.beginPath();
+        ctx.arc(0, 0, r + 0.075, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawBolts() {
+    ctx.strokeStyle = COLORS.ink;
+    ctx.fillStyle = COLORS.ink;
+    ctx.lineCap = "butt";
+
+    for (const bolt of game.bolts) {
+      const speed = Math.hypot(bolt.vx, bolt.vy) || 1;
+      const dx = bolt.vx / speed;
+      const dy = bolt.vy / speed;
+      const tailX = bolt.x - dx * 0.48;
+      const tailY = bolt.y - dy * 0.48;
+
+      ctx.lineWidth = px(1.45);
+      ctx.beginPath();
+      ctx.moveTo(tailX, tailY);
+      ctx.lineTo(bolt.x, bolt.y);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(bolt.x, bolt.y);
+      ctx.lineTo(bolt.x - dx * 0.13 - dy * 0.055, bolt.y - dy * 0.13 + dx * 0.055);
+      ctx.lineTo(bolt.x - dx * 0.13 + dy * 0.055, bolt.y - dy * 0.13 - dx * 0.055);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  function drawGrapple() {
+    const grapple = player.grapple;
+    if (!grapple) return;
+    const endX = grapple.tipX;
+    const endY = grapple.tipY;
+    const startX = player.x;
+    const startY = player.y + 0.08;
+
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = px(1.15);
+    ctx.setLineDash(grapple.mode === "retract" ? [px(3), px(2)] : []);
+    ctx.beginPath();
+    ctx.moveTo(startX, startY);
+    ctx.lineTo(endX, endY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Hook claw
+    const angle = Math.atan2(endY - startY, endX - startX);
+    ctx.save();
+    ctx.translate(endX, endY);
+    ctx.rotate(angle);
+    ctx.lineWidth = px(1.7);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(-0.18, 0.1);
+    ctx.moveTo(0, 0);
+    ctx.lineTo(-0.18, -0.1);
+    ctx.stroke();
+    ctx.fillStyle = COLORS.ink;
+    ctx.beginPath();
+    ctx.arc(0, 0, px(1.6), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawPlayer() {
+    const p = player;
+    const bob = p.grounded ? Math.sin(p.bob) * 0.012 : 0;
+    const blink = p.invuln > 0 && Math.floor(p.invuln * 18) % 2 === 0;
+
+    ctx.save();
+    ctx.globalAlpha = blink ? 0.42 : 1;
+    ctx.translate(p.x, p.y + bob);
+
+    // A white cursor icon with a black outline — the character itself.
+    ctx.fillStyle = COLORS.white;
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = px(2.15);
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(-0.34, 0.58);
+    ctx.lineTo(-0.34, -0.22);
+    ctx.lineTo(-0.11, -0.04);
+    ctx.lineTo(0.12, -0.5);
+    ctx.lineTo(0.35, -0.36);
+    ctx.lineTo(0.09, 0.08);
+    ctx.lineTo(0.4, 0.08);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    drawCrossbowMechanism(0.02, 0, p.aimAngle, 1.18, p.recoil);
+
+    if (p.muzzle > 0) {
+      ctx.save();
+      ctx.rotate(p.aimAngle);
+      ctx.strokeStyle = `rgba(11,11,11,${p.muzzle / 0.075})`;
+      ctx.lineWidth = px(1.4);
+      ctx.beginPath();
+      ctx.moveTo(1.15, 0);
+      ctx.lineTo(1.32, 0.08);
+      ctx.moveTo(1.15, 0);
+      ctx.lineTo(1.36, 0);
+      ctx.moveTo(1.15, 0);
+      ctx.lineTo(1.32, -0.08);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  function drawParticles() {
+    for (const particle of game.particles) {
+      const alpha = clamp(particle.life / (particle.maxLife || 1), 0, 1);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = COLORS.ink;
+      ctx.translate(particle.x, particle.y);
+      if (particle.type === "square") {
+        ctx.rotate(particle.rot || 0);
+        ctx.fillRect(-particle.size / 2, -particle.size / 2, particle.size, particle.size);
+      } else {
+        ctx.beginPath();
+        ctx.arc(0, 0, particle.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawFloatingTexts() {
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.font = "600 10px " + getComputedStyle(document.body).fontFamily;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (const text of game.texts) {
+      const screen = worldToScreen(text.x, text.y);
+      const alpha = clamp(text.life / text.maxLife, 0, 1);
+      ctx.fillStyle = `rgba(11,11,11,${alpha})`;
+      ctx.fillText(text.text, screen.x, screen.y);
+    }
+  }
+
+  function drawBuildOverlayWorld() {
+    if (!game.build.active) return;
+    const preview = getBuildPreview();
+    if (!preview) return;
+
+    if (preview.tool === "demolish") {
+      if (preview.target) {
+        drawDemolishTarget(preview.target);
       }
       return;
     }
 
-    // Blue axis: transparent projections of the monsters on the red axis.
+    const valid = preview.valid;
+    const color = valid ? COLORS.ink : COLORS.red;
     ctx.save();
-    ctx.setLineDash([2, 3]);
-    for (const enemy of game.red.enemies) {
-      const spawnT = enemy.phase === "spawn" ? clamp(enemy.age / 0.28, 0, 1) : 1;
-      const x = enemy.x;
-      const y = groundY - enemy.radius;
-      ctx.globalAlpha = 0.22 + spawnT * 0.3;
-      ctx.fillStyle = C.blue;
+    ctx.globalAlpha = 0.88;
+
+    if (preview.tool === "platform") {
+      ctx.fillStyle = "rgba(255,255,255,0.55)";
+      ctx.strokeStyle = color;
+      ctx.lineWidth = px(1.35);
+      ctx.setLineDash([px(4), px(3)]);
       ctx.beginPath();
-      ctx.arc(x, y, enemy.radius, 0, TAU);
+      ctx.rect(preview.x - 0.5, preview.y - 0.13, 1, 0.13);
       ctx.fill();
-      ctx.globalAlpha = 0.78;
-      ctx.strokeStyle = C.blue;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.arc(x, y, enemy.radius, 0, TAU);
       ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = px(0.9);
+      ctx.beginPath();
+      ctx.moveTo(preview.x - 0.5, preview.y + 0.08);
+      ctx.lineTo(preview.x + 0.5, preview.y + 0.08);
+      ctx.stroke();
+    } else {
+      const base = preview.y;
+      if (preview.support) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = px(1);
+        ctx.setLineDash([px(2), px(3)]);
+        ctx.beginPath();
+        ctx.rect(preview.x - 0.5, base, 1, 1.0);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        if (valid) {
+          ctx.globalAlpha = 0.14;
+          ctx.strokeStyle = color;
+          ctx.setLineDash([px(2), px(4)]);
+          ctx.beginPath();
+          ctx.arc(preview.x, base + 1.04, TOWER_RANGE, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.globalAlpha = 0.88;
+        }
+      }
+      drawTowerGhost(preview.x, base, color);
+    }
+    ctx.restore();
+  }
+
+  function drawTowerGhost(x, base, color) {
+    ctx.save();
+    ctx.globalAlpha = 0.35;
+    ctx.strokeStyle = color;
+    ctx.fillStyle = "rgba(255,255,255,0.4)";
+    ctx.lineWidth = px(1.2);
+    ctx.setLineDash([px(3), px(3)]);
+    ctx.beginPath();
+    ctx.rect(x - 0.4, base + 0.04, 0.8, 0.1);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.rect(x - 0.27, base + 0.14, 0.54, 0.73);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, base + 1.04, 0.255, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  function drawDemolishTarget(building) {
+    ctx.save();
+    ctx.strokeStyle = COLORS.red;
+    ctx.lineWidth = px(1.4);
+    ctx.setLineDash([px(4), px(3)]);
+    if (building.type === "platform") {
+      ctx.strokeRect(building.x - 0.52, building.y - 0.18, 1.04, 0.25);
+    } else {
+      ctx.strokeRect(building.x - 0.48, building.y, 0.96, 1.25);
     }
     ctx.setLineDash([]);
     ctx.restore();
   }
 
-  function drawTargetBracket(target) {
-    const r = target.radius + 6;
-    const x = target.x;
-    const y = groundY - target.radius;
-    const corner = 5;
+  function drawBuildOverlayScreen() {
+    if (!game.build.active) return;
+    const preview = getBuildPreview();
+    if (!preview) return;
+    if (preview.tool === "demolish") return;
 
-    ctx.save();
-    ctx.strokeStyle = C.ink;
-    ctx.lineWidth = 1;
-    for (const sx of [-1, 1]) {
-      for (const sy of [-1, 1]) {
-        ctx.beginPath();
-        ctx.moveTo(x + sx * r, y + sy * (r - corner));
-        ctx.lineTo(x + sx * r, y + sy * r);
-        ctx.lineTo(x + sx * (r - corner), y + sy * r);
-        ctx.stroke();
-      }
-    }
-    ctx.fillStyle = C.red;
-    ctx.fillRect(x - 2, y - r - 6, 4, 2);
-    ctx.restore();
-  }
-
-  function drawPlayer() {
-    const p = game.player;
-    const m = bodyMetrics();
-    const res = reducedMotion ? 0 : p.recoil;
-
-    if (p.jumpY > 0.5) {
-      ctx.fillStyle = rgba(C.ink, 0.18);
-      ctx.fillRect(p.x - 9, groundY - 1, 18, 2);
-    }
-
-    ctx.save();
-    ctx.translate(p.x - p.aimSide * res * 1.2, m.centerY);
-    ctx.fillStyle = C.ink;
-    ctx.fillRect(-m.hw, -m.hh, m.hw * 2, m.hh * 2);
-    ctx.strokeStyle = C.bg;
-    ctx.lineWidth = 2;
-    ctx.strokeRect(-m.hw + 0.5, -m.hh + 0.5, m.hw * 2 - 1, m.hh * 2 - 1);
-    ctx.restore();
-
-    // Crossbow sits directly on top of the rectangle.
-    const mount = crossbowMount();
-    ctx.save();
-    ctx.translate(mount.x, mount.y);
-    ctx.rotate(p.aim);
-    ctx.translate(-p.recoil * 1.8, 0);
-
-    ctx.strokeStyle = C.ink;
-    ctx.lineWidth = 1.4;
-    ctx.lineCap = "square";
-    ctx.beginPath();
-    ctx.moveTo(-1, 0);
-    ctx.lineTo(11, 0);
-    ctx.stroke();
-
-    ctx.lineWidth = 1.1;
-    ctx.beginPath();
-    ctx.moveTo(7, -5);
-    ctx.lineTo(10, -2);
-    ctx.lineTo(10, 2);
-    ctx.lineTo(7, 5);
-    ctx.stroke();
-
-    ctx.strokeStyle = C.red;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(8, 0);
-    ctx.lineTo(17, 0);
-    ctx.stroke();
-    ctx.fillStyle = C.red;
-    ctx.beginPath();
-    ctx.moveTo(19, 0);
-    ctx.lineTo(15, -2);
-    ctx.lineTo(15, 2);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
-  }
-
-  function drawBolts() {
-    for (const bolt of game.bolts) {
-      const dx = Math.cos(bolt.angle);
-      const dy = Math.sin(bolt.angle);
-      ctx.save();
-      ctx.strokeStyle = C.ink;
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(bolt.x - dx * 12, bolt.y - dy * 12);
-      ctx.lineTo(bolt.x, bolt.y);
-      ctx.stroke();
-      ctx.strokeStyle = bolt.source === "tower" ? C.blue : C.red;
-      ctx.beginPath();
-      ctx.moveTo(bolt.x, bolt.y);
-      ctx.lineTo(bolt.x + dx * 4, bolt.y + dy * 4);
-      ctx.stroke();
-      ctx.restore();
-    }
-  }
-
-  function drawParticles() {
-    for (const p of game.particles) {
-      const alpha = clamp(p.life / p.maxLife, 0, 1);
-      ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.translate(p.x, p.y);
-      ctx.rotate(p.rotate);
-      ctx.fillStyle = p.color;
-      ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size);
-      ctx.restore();
-    }
-  }
-
-  function drawFloaters() {
-    for (const f of game.floaters) {
-      const alpha = clamp(f.life / f.maxLife, 0, 1);
-      ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = f.color;
-      ctx.font = `${f.size}px ${SANS}`;
-      ctx.textAlign = "center";
-      ctx.fillText(f.text, f.x, f.y);
-      ctx.restore();
-    }
-  }
-
-  /* ================================================================ */
-  /*  rendering — top-down transition                                  */
-  /* ================================================================ */
-
-  function drawPlanGrid() {
-    ctx.save();
-    ctx.strokeStyle = rgba(C.ink, 0.055);
-    ctx.lineWidth = 1;
-    for (let x = 0; x < W; x += 48) {
-      ctx.beginPath();
-      ctx.moveTo(x + 0.5, 0);
-      ctx.lineTo(x + 0.5, H);
-      ctx.stroke();
-    }
-    for (let y = 0; y < H; y += 48) {
-      ctx.beginPath();
-      ctx.moveTo(0, y + 0.5);
-      ctx.lineTo(W, y + 0.5);
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  function axisPoint(horizontal, t, offset = 0) {
-    if (horizontal) return { x: t, y: offset };
-    return { x: offset, y: t };
-  }
-
-  function drawPlanAxis(horizontal, color, width, arm) {
-    ctx.strokeStyle = color;
-    ctx.lineWidth = width;
-    ctx.beginPath();
-    if (horizontal) {
-      ctx.moveTo(-arm, 0);
-      ctx.lineTo(arm, 0);
-    } else {
-      ctx.moveTo(0, -arm);
-      ctx.lineTo(0, arm);
-    }
-    ctx.stroke();
-
-    ctx.strokeStyle = rgba(C.ink, 0.16);
-    ctx.lineWidth = 1;
-    for (let i = -4; i <= 4; i += 1) {
-      if (i === 0) continue;
-      const t = (i / 4) * arm;
-      const p = axisPoint(horizontal, t);
-      ctx.beginPath();
-      if (horizontal) {
-        ctx.moveTo(p.x, -5);
-        ctx.lineTo(p.x, 5);
-      } else {
-        ctx.moveTo(-5, p.y);
-        ctx.lineTo(5, p.y);
-      }
-      ctx.stroke();
-    }
-  }
-
-  function drawPlanFeatures(horizontal, arm, redAxis) {
-    const half = CONFIG.PORTAL_R - CONFIG.CENTER;
-
-    if (redAxis) {
-      for (const t of [-0.84, 0.84]) {
-        const p = axisPoint(horizontal, t * arm);
-        ctx.strokeStyle = C.ink;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        if (horizontal) {
-          ctx.moveTo(p.x, p.y - 14);
-          ctx.lineTo(p.x, p.y + 14);
-        } else {
-          ctx.moveTo(p.x - 14, p.y);
-          ctx.lineTo(p.x + 14, p.y);
-        }
-        ctx.stroke();
-      }
-
-      // Built towers live on the red axis.
-      for (const tower of game.towers) {
-        const t = clamp((tower.x - CONFIG.CENTER) / half, -1, 1);
-        const p = axisPoint(horizontal, t * arm * 0.84, horizontal ? 7 : -7);
-        ctx.fillStyle = C.ink;
-        ctx.fillRect(p.x - 3, p.y - 3, 6, 6);
-      }
-
-      for (const enemy of game.red.enemies) {
-        const t = clamp((enemy.x - CONFIG.CENTER) / half, -1, 1);
-        const p = axisPoint(horizontal, t * arm * 0.84, horizontal ? -7 : 7);
-        ctx.fillStyle = C.ink;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, 3.2, 0, TAU);
-        ctx.fill();
-      }
-    } else {
-      for (const offset of CONFIG.PAD_OFFSETS) {
-        const t = clamp(offset / half, -1, 1);
-        const p = axisPoint(horizontal, t * arm, horizontal ? -9 : 9);
-        ctx.strokeStyle = C.blue;
-        ctx.lineWidth = 1.2;
-        ctx.strokeRect(p.x - 6, p.y - 6, 12, 12);
-      }
-
-      // Towers show as blue ghost markers on the economy axis.
-      for (const tower of game.towers) {
-        const t = clamp((tower.x - CONFIG.CENTER) / half, -1, 1);
-        const p = axisPoint(horizontal, t * arm, horizontal ? 9 : -9);
-        ctx.fillStyle = rgba(C.blue, 0.55);
-        ctx.fillRect(p.x - 2.5, p.y - 2.5, 5, 5);
-      }
-    }
-  }
-
-  function drawTransition() {
-    if (!game.transition) return;
-    const s = game.transition;
-    const q = clamp(s.t / s.duration, 0, 1);
-
-    let cover;
-    if (q < 0.12) cover = easeOutCubic(q / 0.12);
-    else if (q > 0.84) cover = 1 - easeInOutCubic((q - 0.84) / 0.16);
-    else cover = 1;
-    if (cover <= 0.001) return;
-
-    const fromColor = laneColor(s.from);
-    const toColor = laneColor(s.to);
-    const compact = H < 560;
-    const arm = compact ? Math.min(W * 0.34, H * 0.3, 160) : Math.min(W * 0.42, H * 0.34, 350);
-    const entry = easeOutCubic(clamp(q / 0.18, 0, 1));
-    const settle = easeInOutCubic(clamp((q - 0.52) / 0.3, 0, 1));
-    const cx = W / 2;
-    const planRestY = compact ? H * 0.56 : H * 0.47;
-    const baseCenterY = lerp(groundScreenY, planRestY, entry);
-    const cy = lerp(baseCenterY, groundScreenY, settle);
-    const direction = s.from === "red" ? -1 : 1;
-    const rotation = easeInOutCubic(clamp((q - 0.48) / 0.28, 0, 1)) * direction * Math.PI * 0.5;
-    const zoomT = easeInOutCubic(clamp((q - 0.6) / 0.28, 0, 1));
-    const introScale = 0.62 + 0.38 * entry;
-    const scale = introScale * (1 + zoomT * 4.4);
-    const focus = easeInOutCubic(clamp((q - 0.24) / 0.25, 0, 1));
-
-    ctx.save();
-    ctx.globalAlpha = cover;
-
-    ctx.fillStyle = C.bg;
-    ctx.fillRect(0, 0, W, H);
-    drawPlanGrid();
-
-    // Overhead cross. The active axis starts horizontal; the target axis
-    // becomes horizontal as the plan rotates and zooms.
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(rotation);
-    ctx.scale(scale, scale);
-
-    drawPlanAxis(true, fromColor, 9 - focus * 5, arm);
-    drawPlanAxis(false, toColor, 3 + focus * 6, arm);
-
-    const redHorizontal = s.from === "red";
-    drawPlanFeatures(redHorizontal, arm, true);
-    drawPlanFeatures(!redHorizontal, arm, false);
-
-    ctx.fillStyle = C.ink;
-    ctx.beginPath();
-    ctx.moveTo(-5, 3);
-    ctx.lineTo(-1, -8);
-    ctx.lineTo(1, 2);
-    ctx.lineTo(6, -4);
-    ctx.lineTo(3, 8);
-    ctx.lineTo(-2, 4);
-    ctx.closePath();
-    ctx.fill();
-
-    const marker = axisPoint(true, 13);
-    ctx.fillStyle = C.ink;
-    ctx.fillRect(marker.x - 4, marker.y - 5, 8, 10);
-    ctx.strokeStyle = C.bg;
-    ctx.lineWidth = 1;
-    ctx.strokeRect(marker.x - 4.5, marker.y - 5.5, 9, 11);
-
-    ctx.restore();
-
-    const topLabelY = compact ? 22 : 54;
-    const axisLabelY = compact ? 42 : 77;
-    const legendY = compact ? 65 : 104;
-
-    ctx.fillStyle = C.ink;
-    ctx.font = `9px ${SANS}`;
-    ctx.textAlign = "center";
-    ctx.fillText("俯视视角", cx, topLabelY);
-
-    ctx.fillStyle = toColor;
-    ctx.font = `700 ${compact ? 13 : 15}px ${SANS}`;
-    ctx.fillText(s.to === "blue" ? "经济轴" : "战斗轴", cx, axisLabelY);
-
-    drawPlanLegend(30, legendY, C.red, "红轴 / 战斗", s.to === "red");
-    drawPlanLegend(W - 30, legendY, C.blue, "蓝轴 / 经济", s.to === "blue", "right");
-
-    const targetAlpha = clamp((q - 0.34) / 0.18, 0, 1);
-    if (targetAlpha > 0) {
-      ctx.globalAlpha = cover * targetAlpha;
-      ctx.fillStyle = toColor;
-      ctx.font = `8px ${SANS}`;
-      ctx.textAlign = "center";
-      ctx.fillText(
-        s.to === "blue" ? "→ 进入蓝轴经济区" : "→ 进入红轴战斗区",
-        cx,
-        H - (compact ? 44 : 56)
-      );
-      ctx.globalAlpha = cover;
-    }
-
-    const steps = ["俯视", "转向", "进入"];
-    const activeStep = q < 0.48 ? 0 : q < 0.8 ? 1 : 2;
-    const stepW = compact ? 52 : 62;
-    const total = stepW * 3 + 16;
-    const startX = cx - total / 2;
-    const baseY = H - (compact ? 24 : 32);
-    ctx.font = `8px ${SANS}`;
-    for (let i = 0; i < 3; i += 1) {
-      const x = startX + i * (stepW + 8);
-      ctx.fillStyle = i === activeStep ? toColor : rgba(C.ink, 0.22);
-      ctx.fillRect(x, baseY, stepW, 2);
-      ctx.fillStyle = i === activeStep ? C.ink : C.muted;
-      ctx.textAlign = "left";
-      ctx.fillText(`0${i + 1} ${steps[i]}`, x, baseY + 12);
-    }
-
-    ctx.strokeStyle = rgba(C.ink, 0.16);
-    ctx.lineWidth = 1;
-    const ruleY = compact ? 84.5 : 124.5;
-    ctx.beginPath();
-    ctx.moveTo(30, ruleY);
-    ctx.lineTo(W - 30, ruleY);
-    ctx.stroke();
-
-    ctx.restore();
-  }
-
-  function drawPlanLegend(x, y, color, label, active, align = "left") {
-    ctx.save();
-    ctx.textAlign = align;
-    ctx.fillStyle = color;
-    const square = 7;
-    if (align === "right") ctx.fillRect(x - square, y, square, square);
-    else ctx.fillRect(x, y, square, square);
-
-    ctx.fillStyle = active ? C.ink : C.muted;
-    ctx.font = `8px ${SANS}`;
-    const tx = align === "right" ? x - 12 : x + 12;
-    ctx.fillText(label, tx, y + 6.5);
-    if (active) {
-      ctx.fillStyle = color;
-      ctx.fillRect(align === "right" ? x - 110 : x, y + 12, 110, 2);
-    }
-    ctx.restore();
-  }
-
-  /* ================================================================ */
-  /*  render loop                                                      */
-  /* ================================================================ */
-
-  function drawEdgeMarkers() {
-    if (game.lane !== "red" || game.transition || game.deploying || game.removing) return;
-    const leftScreen = (CONFIG.PORTAL_L - game.camera.x) * zoom;
-    const rightScreen = (CONFIG.PORTAL_R - game.camera.x) * zoom;
-    const y = groundScreenY - 72;
-    const leftCount = game.red.enemies.filter((enemy) => !enemy.dead && enemy.x < CONFIG.CENTER).length;
-    const rightCount = game.red.enemies.filter((enemy) => !enemy.dead && enemy.x >= CONFIG.CENTER).length;
-
-    ctx.save();
-    ctx.font = `8px ${SANS}`;
-    ctx.textBaseline = "middle";
-
-    if (leftScreen < 24) {
-      ctx.fillStyle = leftCount > 0 ? C.red : C.ink;
-      ctx.textAlign = "left";
-      ctx.fillText(`← 左门${leftCount > 0 ? ` · ${leftCount}` : ""}`, 18, y);
-    }
-    if (rightScreen > W - 24) {
-      ctx.fillStyle = rightCount > 0 ? C.red : C.ink;
-      ctx.textAlign = "right";
-      ctx.fillText(`${rightCount > 0 ? `${rightCount} · ` : ""}右门 →`, W - 18, y);
-    }
-    ctx.restore();
-  }
-
-  function render() {
-    if (!game) return;
-
+    const valid = preview.valid;
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-    ctx.clearRect(0, 0, W, H);
-    drawBackground();
-
-    ctx.save();
-    ctx.scale(zoom, zoom);
-    ctx.translate(-game.camera.x + game.camera.shakeX / zoom, game.camera.shakeY / zoom);
-    drawWorld();
-    ctx.restore();
-
-    drawEdgeMarkers();
-    if (game.transition) drawTransition();
-  }
-
-  /* ================================================================ */
-  /*  input                                                            */
-  /* ================================================================ */
-
-  function handleKeyDown(event) {
-    const key = event.key;
-    const lower = key.toLowerCase();
-
-    if (
-      ["arrowleft", "arrowright", "arrowup", "arrowdown", " ", "spacebar", "e", "s", "p", "h", "m", "r"].includes(lower) ||
-      key === "?"
-    ) {
-      event.preventDefault();
-    }
-
-    initAudio();
-
-    if (!ui.deployOverlay.hidden) {
-      if (key === "Escape") closeDeployment();
-      else if (lower === "enter") confirmBuild();
-      return;
-    }
-
-    if (!ui.removeOverlay.hidden) {
-      if (key === "Escape") closeRemoval();
-      else if (lower === "enter") confirmRemoval();
-      return;
-    }
-
-    if (!ui.helpOverlay.hidden) {
-      if (lower === "h" || key === "Escape") closeHelp();
-      return;
-    }
-
-    if (!ui.pauseOverlay.hidden) {
-      if (lower === "p" || key === "Escape") resumeGame();
-      return;
-    }
-
-    if (!ui.gameoverOverlay.hidden) {
-      if (lower === "r" || lower === "enter" || lower === " ") resetGame();
-      return;
-    }
-
-    if (!game || game.over || game.transition || game.deploying || game.removing) return;
-
-    if (lower === "a" || key === "ArrowLeft") {
-      keys.left = true;
-    } else if (lower === "d" || key === "ArrowRight") {
-      keys.right = true;
-    } else if (lower === " " || lower === "spacebar") {
-      if (!event.repeat) jumpPlayer();
-    } else if (lower === "e") {
-      if (!event.repeat) fireGrapple();
-    } else if (lower === "s") {
-      if (!event.repeat) startTransition();
-    } else if (lower === "p" || key === "Escape") {
-      if (!event.repeat) togglePause();
-    } else if (lower === "h" || key === "?") {
-      if (!event.repeat) openHelp();
-    } else if (lower === "m") {
-      if (!event.repeat) toggleMute();
+    if (!valid) {
+      // A small red cross marks an invalid cell; no words.
+      const screen = worldToScreen(preview.x, preview.y);
+      ctx.strokeStyle = COLORS.red;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(screen.x - 4, screen.y - 4);
+      ctx.lineTo(screen.x + 4, screen.y + 4);
+      ctx.moveTo(screen.x + 4, screen.y - 4);
+      ctx.lineTo(screen.x - 4, screen.y + 4);
+      ctx.stroke();
     }
   }
 
-  function handleKeyUp(event) {
-    const key = event.key;
-    const lower = key.toLowerCase();
-    if (lower === "a" || key === "ArrowLeft") keys.left = false;
-    if (lower === "d" || key === "ArrowRight") keys.right = false;
+  function drawReticle() {
+    if (!mouse.inside) return;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    const x = mouse.sx;
+    const y = mouse.sy;
+    const building = game.build.active;
+
+    ctx.strokeStyle = "rgba(255,255,255,0.9)";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(x, y, building ? 5 : 6, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(x, y, building ? 5 : 6, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = "rgba(255,255,255,0.9)";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(x - 11, y);
+    ctx.lineTo(x - 7, y);
+    ctx.moveTo(x + 7, y);
+    ctx.lineTo(x + 11, y);
+    ctx.moveTo(x, y - 11);
+    ctx.lineTo(x, y - 7);
+    ctx.moveTo(x, y + 7);
+    ctx.lineTo(x, y + 11);
+    ctx.stroke();
+
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x - 11, y);
+    ctx.lineTo(x - 7, y);
+    ctx.moveTo(x + 7, y);
+    ctx.lineTo(x + 11, y);
+    ctx.moveTo(x, y - 11);
+    ctx.lineTo(x, y - 7);
+    ctx.moveTo(x, y + 7);
+    ctx.lineTo(x, y + 11);
+    ctx.stroke();
+
+    ctx.fillStyle = COLORS.ink;
+    ctx.beginPath();
+    ctx.arc(x, y, 1.2, 0, Math.PI * 2);
+    ctx.fill();
   }
 
-  function bindHoldButton(button, direction) {
-    const down = (event) => {
-      event.preventDefault();
-      initAudio();
-      try {
-        button.setPointerCapture?.(event.pointerId);
-      } catch (_) {
-        /* ignore */
-      }
-      button.classList.add("active");
-      if (!game || game.over || game.paused || game.transition || game.deploying || game.removing) return;
-      keys[direction] = true;
-    };
+  /* --------------------------------------------------------------------------
+     Debug bridge (only with ?debug in the URL)
+     -------------------------------------------------------------------------- */
 
-    const up = (event) => {
-      if (event) event.preventDefault();
-      button.classList.remove("active");
-      keys[direction] = false;
-    };
-
-    button.addEventListener("pointerdown", down);
-    button.addEventListener("pointerup", up);
-    button.addEventListener("pointercancel", up);
-    button.addEventListener("lostpointercapture", up);
-    button.addEventListener("contextmenu", (event) => event.preventDefault());
-  }
-
-  function wireEvents() {
-    window.addEventListener("resize", resizeStage);
-    window.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("keyup", handleKeyUp);
-    window.addEventListener("blur", () => {
-      keys.left = false;
-      keys.right = false;
-    });
-
-    document.addEventListener("visibilitychange", () => {
-      if (
-        document.hidden &&
-        game &&
-        !game.over &&
-        !game.paused &&
-        !game.transition &&
-        !game.deploying &&
-        !game.removing
-      ) {
-        pauseGame(true);
-      }
-    });
-
-    ui.audioBtn.addEventListener("click", toggleMute);
-    ui.pauseBtn.addEventListener("click", togglePause);
-    ui.helpBtn.addEventListener("click", openHelp);
-    ui.restartBtn.addEventListener("click", () => {
-      initAudio();
-      resetGame();
-    });
-    ui.resumeBtn.addEventListener("click", resumeGame);
-    ui.closeHelpBtn.addEventListener("click", closeHelp);
-    ui.helpStartBtn.addEventListener("click", closeHelp);
-
-    ui.buildTowerBtn.addEventListener("click", confirmBuild);
-    ui.cancelDeployBtn.addEventListener("click", closeDeployment);
-    ui.closeDeployBtn.addEventListener("click", closeDeployment);
-    ui.deployOverlay.addEventListener("pointerdown", (event) => {
-      if (event.target === ui.deployOverlay) closeDeployment();
-    });
-
-    ui.confirmRemoveBtn.addEventListener("click", confirmRemoval);
-    ui.cancelRemoveBtn.addEventListener("click", closeRemoval);
-    ui.closeRemoveBtn.addEventListener("click", closeRemoval);
-    ui.removeOverlay.addEventListener("pointerdown", (event) => {
-      if (event.target === ui.removeOverlay) closeRemoval();
-    });
-
-    bindHoldButton(ui.touchLeft, "left");
-    bindHoldButton(ui.touchRight, "right");
-
-    ui.touchJump.addEventListener("pointerdown", (event) => {
-      event.preventDefault();
-      initAudio();
-      jumpPlayer();
-    });
-
-    ui.touchGrapple.addEventListener("pointerdown", (event) => {
-      event.preventDefault();
-      initAudio();
-      fireGrapple();
-    });
-
-    ui.touchRift.addEventListener("pointerdown", (event) => {
-      event.preventDefault();
-      initAudio();
-      startTransition();
-    });
-
-    ui.stage.addEventListener("contextmenu", (event) => {
-      event.preventDefault();
-      if (!game || game.over || game.paused || game.transition || game.deploying || game.removing) return;
-      const padIndex = hitTestPad(event.clientX, event.clientY);
-      if (padIndex >= 0) openDeployment(padIndex);
-    });
-
-    ui.stage.addEventListener("pointermove", (event) => {
-      if (!game || game.lane !== "blue" || game.over || game.paused || game.transition || game.deploying || game.removing) {
-        game.hoverPad = null;
-        ui.stage.style.cursor = "default";
-        return;
-      }
-      const padIndex = hitTestPad(event.clientX, event.clientY);
-      game.hoverPad = padIndex >= 0 ? padIndex : null;
-      ui.stage.style.cursor = padIndex >= 0 ? "pointer" : "default";
-    });
-
-    ui.stage.addEventListener("pointerleave", () => {
-      if (game) game.hoverPad = null;
-      ui.stage.style.cursor = "default";
-    });
-
-    // Touch devices have no right-click: tapping a node opens deployment.
-    ui.stage.addEventListener("pointerdown", (event) => {
-      if (event.pointerType === "mouse") return;
-      if (!game || game.over || game.paused || game.transition || game.deploying || game.removing) return;
-      const padIndex = hitTestPad(event.clientX, event.clientY);
-      if (padIndex >= 0) {
-        event.preventDefault();
-        openDeployment(padIndex);
-      }
-    });
-
-    window.addEventListener("pointerdown", initAudio, { passive: true });
-    window.addEventListener("keydown", initAudio);
-    ui.stage.addEventListener("dblclick", (event) => event.preventDefault());
-  }
-
-  /* ================================================================ */
-  /*  debug                                                            */
-  /* ================================================================ */
-
-  function exposeDebug() {
-    window.__crossward = {
-      get state() {
-        return game;
+  debugEnabled = new URLSearchParams(window.location.search).has("debug");
+  if (debugEnabled) {
+    window.__AXIS_DEBUG__ = {
+      state() {
+        return {
+          wave: game.wave,
+          points: game.points,
+          hp: game.hp,
+          player: { x: player.x, y: player.y, grounded: player.grounded, grapple: Boolean(player.grapple) },
+          monsters: game.monsters.map((m) => ({ x: m.x, y: m.y, hp: m.hp })),
+          buildings: game.buildings.map((b) => ({
+            type: b.type,
+            x: b.x,
+            y: b.y,
+            built: b.built,
+            progress: b.progress,
+            supportId: b.supportId,
+          })),
+          bolts: game.bolts.length,
+          portalTimer: game.portalTimer,
+          portalOpenT: game.portalOpenT,
+          portalAmount: game.portalAmount,
+          buildMode: game.build.active,
+          tool: game.build.tool,
+          camera: camX,
+        };
       },
-      get config() {
-        return CONFIG;
+      grantPoints(amount) {
+        game.points += amount;
+        syncPoints(true);
       },
-      advance(seconds) {
-        if (!game) return;
-        let remaining = Math.max(0, seconds);
-        while (remaining > 0) {
-          const step = Math.min(FIXED_DT, remaining);
-          if (game.transition) updateTransition(step);
-          else update(step);
-          updateCamera(step);
-          remaining -= step;
+      setPoints(amount) {
+        game.points = amount;
+        syncPoints(false);
+      },
+      openPortalNow() {
+        game.portalTimer = 0.03;
+      },
+      setPortalTimer(seconds) {
+        game.portalTimer = seconds;
+      },
+      setPlayer(x, y) {
+        player.x = clamp(x, WORLD_LEFT + player.halfW, WORLD_RIGHT - player.halfW);
+        player.y = clamp(y, player.halfH, WORLD_TOP - player.halfH);
+        player.vx = 0;
+        player.vy = 0;
+      },
+      damagePlayer(amount) {
+        for (let i = 0; i < amount && !game.gameOver; i += 1) {
+          if (player.invuln > 0) player.invuln = 0;
+          damagePlayer({
+            x: player.x + 0.5,
+            y: player.y,
+            kb: 0,
+            jumpCd: 0,
+          });
         }
-        updateHUD();
       },
-      spawnWave() {
-        spawnWave();
-        updateHUD();
-      },
-      switchLane() {
-        if (!game) return;
-        game.player.x = CONFIG.CENTER;
-        startTransition();
-      },
-      jump: jumpPlayer,
-      grapple: fireGrapple,
-      deploy(padIndex = 0) {
-        openDeployment(padIndex);
-      },
-      build: confirmBuild,
-      closeDeploy: closeDeployment,
-      remove(padIndex = 0) {
-        openRemoval(padIndex);
-      },
-      confirmRemove: confirmRemoval,
-      closeRemove: closeRemoval,
-      padScreen(padIndex = 0) {
-        if (!game) return null;
-        const pad = padCenter(padIndex);
-        return { x: (pad.x - game.camera.x) * zoom, y: pad.y * zoom, worldX: pad.x, worldY: pad.y };
-      },
-      setPoints(value = 0) {
-        if (!game) return;
-        game.score = Math.max(0, Math.floor(value));
-        updateHUD(true);
-        if (game.deploying) updateDeployPanel();
-        if (game.removing) updateRemovePanel();
-      },
-      addSlime(lane = "red", side = "left", distance = 0.3) {
-        if (!game) return;
-        const x =
-          side === "left"
-            ? lerp(CONFIG.PORTAL_L + 17, CONFIG.CENTER, clamp(distance, 0, 1))
-            : lerp(CONFIG.PORTAL_R - 17, CONFIG.CENTER, clamp(distance, 0, 1));
-        game.red.enemies.push({
-          id: ++enemySerial,
-          lane: "red",
-          x,
-          side,
-          dir: side === "left" ? 1 : -1,
-          hp: CONFIG.SLIME_HP,
-          maxHp: CONFIG.SLIME_HP,
-          radius: CONFIG.SLIME_RADIUS,
-          speed: 0,
-          age: 1,
-          phase: "walk",
-          dead: false,
-          hitFlash: 0,
-          wobbleSeed: 0,
-        });
-        updateHUD();
-      },
-      damageCore(amount = 1) {
-        if (!game) return;
-        for (let i = 0; i < amount; i += 1) {
-          game.core = Math.max(0, game.core - 1);
-          updateIntegrity();
+      killAllMonsters() {
+        for (const monster of game.monsters) {
+          if (!monster.dead) damageMonster(monster, 999, 1, 0);
         }
-        if (game.core <= 0) endGame();
       },
-      reset: resetGame,
-      pause: () => pauseGame(false),
-      resume: resumeGame,
-      renderOnce: render,
     };
   }
-
-  /* ================================================================ */
-  /*  boot                                                             */
-  /* ================================================================ */
-
-  let lastFrame = performance.now();
-  let accumulator = 0;
-
-  function loop(now) {
-    const raw = (now - lastFrame) / 1000;
-    const dt = clamp(raw, 0, 0.05);
-    lastFrame = now;
-
-    if (game && !game.paused && !game.over) {
-      accumulator += dt;
-      let steps = 0;
-      while (accumulator >= FIXED_DT && steps < 5) {
-        update(FIXED_DT);
-        accumulator -= FIXED_DT;
-        steps += 1;
-      }
-      if (steps === 5) accumulator = 0;
-    } else {
-      accumulator = 0;
-    }
-
-    updateCamera(dt);
-    render();
-    updateHUD();
-    requestAnimationFrame(loop);
-  }
-
-  function boot() {
-    resizeStage();
-    wireEvents();
-    resetGame();
-    exposeDebug();
-    requestAnimationFrame((now) => {
-      lastFrame = now;
-      requestAnimationFrame(loop);
-    });
-  }
-
-  boot();
 })();
