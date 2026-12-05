@@ -42,13 +42,15 @@
       </div>
     </header>
 
+    <button id="skipWaveBtn" class="skip-wave" type="button" hidden>跳过</button>
+
     <div id="controlHint" class="control-hint" aria-label="操控方式">
       <span><kbd>A</kbd><kbd>D</kbd> 移动</span>
       <span><kbd>SPACE</kbd> 跳跃</span>
       <span><kbd>S</kbd> 下平台</span>
-      <span>鼠标 瞄准</span>
+      <span>左键 攻击 · 鼠标 瞄准</span>
       <span>右键 建造</span>
-      <span id="meleeHint" hidden>左键 近战</span>
+      <span id="meleeHint" hidden>Q 切换 · 近战</span>
     </div>
 
     <section id="mainMenu" class="main-menu" aria-label="主菜单">
@@ -160,6 +162,8 @@
         <span>右键 / ESC 退出</span>
       </div>
     </div>
+
+    <div id="buildTooltip" class="build-tooltip" role="tooltip" hidden></div>
 
     <section id="configDialog" class="config-dialog" aria-label="建筑设置" hidden>
       <form id="configForm" class="config-card" novalidate>

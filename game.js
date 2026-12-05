@@ -34,6 +34,8 @@
   const startGameBtn = document.getElementById("startGameBtn");
   const characterCards = Array.from(document.querySelectorAll(".character-card"));
   const meleeHintEl = document.getElementById("meleeHint");
+  const buildTooltipEl = document.getElementById("buildTooltip");
+  const skipWaveBtn = document.getElementById("skipWaveBtn");
   const toolButtons = Array.from(document.querySelectorAll(".build-tool"));
 
   /* Constants */
@@ -62,7 +64,7 @@
 
   const PORTAL_X = 15;
   const FIRST_WAVE_DELAY = 10;
-  const WAVE_INTERVAL = 30;
+  const WAVE_INTERVAL = 20;
   const PORTAL_OPEN_TIME = 3.2;
   const PORTAL_VISIBLE_WIDTH = 1.16;
   const PORTAL_HEIGHT = 2.25;
@@ -94,27 +96,42 @@
   const FIREBALL_SIZE = 0.5;
   const FIREBALL_SPEED = 13;
   const FIREBALL_INTERVAL = 3;
-  const FIREBALL_DAMAGE = 4;
+  const FIREBALL_DAMAGE = 3;
   const FIREBALL_BLAST_RADIUS = 1;
   const BURN_WIDTH = 2;
-  const BURN_DURATION = 5;
+  const BURN_DURATION = 3;
   const BURN_INTERVAL = 1;
   const BURN_DAMAGE = 1;
-  const BOSS_HP = 25;
+  const MAX_TURRETS = 10;
+  const PLAYER_IFRAME = 0.5;
+  const BOSS_HP = 100;
   const BOSS_HW = 1.5;
   const BOSS_HH = 2;
   const BOSS_DAMAGE = 5;
   const BOSS_REWARD = 500;
   const BOSS_SPEED = 0.34;
-  const BOSS_ATTACK_INTERVAL = 2;
+  const BOSS_ATTACK_GAP = 2;
   const BOSS_WARNING_TIME = 1.5;
   const BOSS_GRAB_INTERVAL = 5;
   const BOSS_GRAB_COUNT = 2;
-  const BOSS_BEAM_SPEED = 28;
-  const MELEE_RANGE = 1.8;
-  const MELEE_DAMAGE = [3, 4, 5];
-  const MELEE_COOLDOWN = 0.24;
-  const MELEE_COMBO_WINDOW = 1;
+  const MELEE_RANGE = 2.88;
+  const MELEE_DAMAGE = 4;
+  const MELEE_COOLDOWN = 1.5;
+  const BEAM_META = {
+    total: 118,
+    columns: 12,
+    frameWidth: 200,
+    frameHeight: 220,
+    fps: 30,
+  };
+  const BLADE_META = {
+    total: 46,
+    columns: 5,
+    frameWidth: 216,
+    frameHeight: 84,
+    fps: 30,
+  };
+  const BEAM_DURATION = BEAM_META.total / BEAM_META.fps;
 
   const COLORS = {
     ink: "#0b0b0b",
@@ -128,6 +145,8 @@
     cyan: "#19e3c8",
     cyanLight: "#c7fff8",
     cyanDark: "#0b8f86",
+    green: "#2fb86f",
+    greenLight: "#c9ffe2",
   };
 
   /* View state */
@@ -149,6 +168,7 @@
   let selectedCharacter = "mouse";
   let configCardPos = null;
   let configDrag = null;
+  let audioContext = null;
 
   const keys = new Set();
   const mouse = { sx: 0, sy: 0, inside: false };
@@ -166,6 +186,23 @@
   });
   beamRuneImage.src = "beam-rune.png";
 
+  const beamSheetImage = new Image();
+  let beamSheetReady = false;
+  beamSheetImage.addEventListener("load", () => {
+    beamSheetReady = true;
+  });
+  beamSheetImage.src = "beam-sheet.png";
+
+  const bladeSweepImage = new Image();
+  let bladeSweepReady = false;
+  bladeSweepImage.addEventListener("load", () => {
+    bladeSweepReady = true;
+  });
+  bladeSweepImage.src = "blade-sweep.png";
+
+  loadSpriteMetadata("beam-cast.json", BEAM_META);
+  loadSpriteMetadata("blade-sweep.json", BLADE_META);
+
   /* --------------------------------------------------------------------------
      Setup
      -------------------------------------------------------------------------- */
@@ -180,6 +217,22 @@
   }
   resetGame();
   requestAnimationFrame(frame);
+
+  function loadSpriteMetadata(url, target) {
+    if (location.protocol === "file:" || typeof fetch !== "function") return;
+    fetch(url)
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => {
+        const pixelfx = data && data.meta && data.meta.pixelfx;
+        if (!pixelfx || !Array.isArray(data.frames)) return;
+        target.total = data.frames.length;
+        target.columns = pixelfx.columns || target.columns;
+        target.frameWidth = pixelfx.frameSize[0];
+        target.frameHeight = pixelfx.frameSize[1];
+        target.fps = pixelfx.fps || target.fps;
+      })
+      .catch(() => {});
+  }
 
   function buildHealthPips() {
     healthPipsEl.innerHTML = "";
@@ -213,11 +266,15 @@
       portalAmount: 0,
       spawnClock: 0,
       spawnPlan: [],
+      waveActive: false,
+      waveHasSpawned: false,
+      inInterval: true,
       monsters: [],
       bolts: [],
       pathShots: [],
       fireballs: [],
       burns: [],
+      healerShots: [],
       fireballShots: 0,
       particles: [],
       texts: [],
@@ -253,7 +310,8 @@
       onPlatform: null,
       dropTimer: 0,
       invuln: 0,
-      fireTimer: 0.35,
+      fireTimer: 0,
+      weapon: "ranged",
       recoil: 0,
       muzzle: 0,
       aimAngle: -0.15,
@@ -282,6 +340,7 @@
     buildBar.hidden = true;
     controlHint.hidden = false;
     meleeHintEl.hidden = true;
+    hideBuildTooltip();
     hideTutorials();
 
     selectTool("platform", false);
@@ -298,6 +357,7 @@
     player.character = selectedCharacter;
     mainMenuEl.hidden = true;
     game.portalTimer = FIRST_WAVE_DELAY;
+    game.inInterval = true;
     updateClock(true);
     startTutorials();
   }
@@ -351,6 +411,7 @@
     canvas.addEventListener("pointerenter", onPointerMove);
     canvas.addEventListener("pointerleave", () => {
       mouse.inside = false;
+      hideBuildTooltip();
     });
     canvas.addEventListener("pointerdown", onPointerDown);
     canvas.addEventListener("pointerup", () => {
@@ -363,8 +424,25 @@
     });
 
     startGameBtn.addEventListener("click", () => {
+      ensureAudio();
       startGame();
       startGameBtn.blur();
+    });
+
+    skipWaveBtn.addEventListener("click", () => {
+      if (
+        !game ||
+        !game.started ||
+        !game.inInterval ||
+        game.wave === 0 ||
+        game.config ||
+        game.build.active ||
+        game.gameOver
+      ) {
+        return;
+      }
+      triggerWave();
+      skipWaveBtn.blur();
     });
 
     for (const card of characterCards) {
@@ -403,10 +481,12 @@
     mouse.sx = event.clientX - rect.left;
     mouse.sy = event.clientY - rect.top;
     mouse.inside = true;
+    updateBuildTooltip();
   }
 
   function onPointerDown(event) {
     if (!game || game.config || !game.started) return;
+    if (event.isTrusted) ensureAudio();
     const rect = canvas.getBoundingClientRect();
     mouse.sx = event.clientX - rect.left;
     mouse.sy = event.clientY - rect.top;
@@ -417,7 +497,7 @@
       if (!game.config) {
         const point = mouseWorld();
         const target = findBuildingAt(point.x, point.y);
-        if (target && target.built && target.type !== "platform") {
+        if (target && target.built && (target.type === "tower" || target.type === "fireball")) {
           requestBuildingConfig(target, true);
           return;
         }
@@ -429,11 +509,16 @@
     if (event.button === 0 && game.build.active && !game.gameOver) {
       const point = mouseWorld();
       applyBuildAction(point.x, point.y);
+      updateBuildTooltip();
       return;
     }
 
-    if (event.button === 0 && !game.build.active && player.hasMelee) {
-      startMeleeAttack();
+    if (event.button === 0 && !game.build.active) {
+      if (player.weapon === "melee" && player.hasMelee) {
+        startMeleeAttack();
+      } else {
+        fireManualBolt();
+      }
     }
   }
 
@@ -501,6 +586,10 @@
       tryPickupWeapon();
     }
 
+    if (event.code === "KeyQ" && !event.repeat) {
+      toggleWeapon();
+    }
+
     if ((event.code === "Space" || event.code === "KeyW") && !event.repeat) {
       if (event.code === "Space") releaseGrapple();
       tryJump();
@@ -517,6 +606,49 @@
       player.grounded = false;
       player.onPlatform = null;
       player.dropTimer = 0;
+      playSound("jump");
+    }
+  }
+
+  function ensureAudio() {
+    if (!audioContext) {
+      const Context = window.AudioContext || window.webkitAudioContext;
+      if (!Context) return;
+      audioContext = new Context();
+    }
+    if (audioContext.state === "suspended") {
+      audioContext.resume().catch(() => {});
+    }
+  }
+
+  function playTone(startFrequency, endFrequency, duration, type, volume, delay = 0) {
+    if (!audioContext || audioContext.state !== "running") return;
+    const now = audioContext.currentTime + delay;
+    const oscillator = audioContext.createOscillator();
+    const gain = audioContext.createGain();
+    oscillator.type = type;
+    oscillator.frequency.setValueAtTime(startFrequency, now);
+    oscillator.frequency.exponentialRampToValueAtTime(Math.max(20, endFrequency), now + duration);
+    gain.gain.setValueAtTime(volume, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    oscillator.connect(gain);
+    gain.connect(audioContext.destination);
+    oscillator.start(now);
+    oscillator.stop(now + duration + 0.02);
+  }
+
+  function playSound(name) {
+    if (!audioContext || audioContext.state !== "running") return;
+    if (name === "jump") {
+      playTone(280, 560, 0.11, "triangle", 0.05);
+    } else if (name === "build") {
+      playTone(520, 760, 0.1, "triangle", 0.045);
+      playTone(760, 980, 0.13, "triangle", 0.035, 0.09);
+    } else if (name === "arrow") {
+      playTone(1250, 240, 0.055, "square", 0.025);
+    } else if (name === "fireball") {
+      playTone(140, 42, 0.28, "sawtooth", 0.055);
+      playTone(90, 30, 0.22, "triangle", 0.035, 0.02);
     }
   }
 
@@ -533,52 +665,30 @@
     if (Math.hypot(player.x - drop.x, player.y - drop.y) > 1.35) return;
     game.weaponDrop = null;
     player.hasMelee = true;
-    meleeHintEl.hidden = false;
+    updateWeaponHint();
     spawnCyanBurst(drop.x, drop.y, 14);
   }
 
-  function startMeleeAttack() {
-    if (!player.hasMelee || player.meleeCooldown > 0 || game.build.active || game.config) return;
-    const stage = player.meleeComboTimer > 0 ? player.meleeCombo : 0;
-    const angle = player.aimAngle;
-    player.meleeCooldown = MELEE_COOLDOWN;
-    player.meleeCombo = (stage + 1) % 3;
-    player.meleeComboTimer = MELEE_COMBO_WINDOW;
+  function fireManualBolt() {
+    if (!player || player.weapon !== "ranged") return;
+    if (player.fireTimer > 0) return;
+    firePlayerBolt();
+    player.fireTimer = FIRE_INTERVAL;
+  }
 
-    const effect = {
-      x: player.x,
-      y: player.y,
-      angle,
-      stage,
-      life: 0.28,
-      maxLife: 0.28,
-    };
-    game.meleeEffects.push(effect);
+  function toggleWeapon() {
+    if (!player.hasMelee) return;
+    player.weapon = player.weapon === "melee" ? "ranged" : "melee";
+    updateWeaponHint();
+  }
 
-    const damage = MELEE_DAMAGE[stage];
-    for (const monster of game.monsters) {
-      if (monster.dead) continue;
-      const dx = monster.x - player.x;
-      const dy = monster.y - player.y;
-      const distance = Math.hypot(dx, dy);
-      let hit = false;
-
-      if (stage === 0) {
-        const delta = angleDifference(Math.atan2(dy, dx), angle);
-        hit = distance <= MELEE_RANGE + monster.collisionR && Math.abs(delta) <= 1.18;
-      } else if (stage === 1) {
-        const endX = player.x + Math.cos(angle) * 2.5;
-        const endY = player.y + Math.sin(angle) * 2.5;
-        const t = segmentMonsterT(player.x, player.y, endX, endY, monster);
-        hit = t !== null && t > 0.05;
-      } else {
-        hit = distance <= 2.1 + monster.collisionR;
-      }
-
-      if (hit) {
-        damageMonster(monster, damage, dx || Math.cos(angle), dy || Math.sin(angle));
-      }
+  function updateWeaponHint() {
+    if (!player.hasMelee) {
+      meleeHintEl.hidden = true;
+      return;
     }
+    meleeHintEl.hidden = false;
+    meleeHintEl.textContent = player.weapon === "melee" ? "Q 切换 · 近战" : "Q 切换 · 弩箭";
   }
 
   function angleDifference(a, b) {
@@ -586,6 +696,33 @@
     while (difference > Math.PI) difference -= Math.PI * 2;
     while (difference < -Math.PI) difference += Math.PI * 2;
     return difference;
+  }
+
+  function startMeleeAttack() {
+    if (!player.hasMelee || player.weapon !== "melee") return;
+    if (player.meleeCooldown > 0 || game.build.active || game.config) return;
+    const angle = player.aimAngle;
+    player.meleeCooldown = MELEE_COOLDOWN;
+
+    const duration = BLADE_META.total / BLADE_META.fps;
+    game.meleeEffects.push({
+      x: player.x,
+      y: player.y,
+      angle,
+      life: duration,
+      maxLife: duration,
+    });
+
+    for (const monster of game.monsters) {
+      if (monster.dead) continue;
+      const dx = monster.x - player.x;
+      const dy = monster.y - player.y;
+      const distance = Math.hypot(dx, dy);
+      const delta = angleDifference(Math.atan2(dy, dx), angle);
+      if (distance <= MELEE_RANGE + monster.collisionR && Math.abs(delta) <= 1.12) {
+        damageMonster(monster, MELEE_DAMAGE, dx || Math.cos(angle), dy || Math.sin(angle));
+      }
+    }
   }
 
   function tryDropThroughPlatform() {
@@ -610,17 +747,20 @@
 
   function enterBuildMode() {
     if (!game) return;
+    if (game.monsters.some((monster) => !monster.dead)) return;
     game.build.active = true;
     keys.clear();
     document.body.classList.add("is-building");
     buildBar.hidden = false;
     controlHint.hidden = true;
+    hideBuildTooltip();
     selectTool(game.build.tool, false);
   }
 
   function exitBuildMode() {
     game.build.active = false;
     releaseGrapple();
+    hideBuildTooltip();
     document.body.classList.remove("is-building");
     buildBar.hidden = true;
     controlHint.hidden = false;
@@ -684,13 +824,30 @@
   }
 
   function updateClock(force) {
-    const remaining = Math.max(0, Math.ceil(game.portalTimer));
-    const minutes = Math.floor(remaining / 60);
-    const seconds = remaining % 60;
-    const text = `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+    let text = "--:--";
+    if (game.inInterval) {
+      const remaining = Math.max(0, Math.ceil(game.portalTimer));
+      const minutes = Math.floor(remaining / 60);
+      const seconds = remaining % 60;
+      text = `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+    }
     if (force || waveClockEl.textContent !== text) {
       waveClockEl.textContent = text;
     }
+    syncSkipButton();
+  }
+
+  function syncSkipButton() {
+    const visible = Boolean(
+      game &&
+        game.started &&
+        game.inInterval &&
+        game.wave > 0 &&
+        !game.config &&
+        !game.build.active &&
+        !game.gameOver
+    );
+    skipWaveBtn.hidden = !visible;
   }
 
   /* --------------------------------------------------------------------------
@@ -742,24 +899,8 @@
 
   function updateCamera(dt) {
     const view = viewBounds();
-    const feet = player.y - player.halfH;
-    let targetX = 0;
-    let targetY = 0;
-
-    if (player.x > 5) targetX = player.x - 5;
-    else if (player.x < -5) targetX = player.x + 5;
-
-    if (!game.build.active && !game.gameOver) {
-      const boss = game.monsters.find((monster) => monster.boss && !monster.dead);
-      if (boss) {
-        const midpoint = (player.x + boss.x) / 2;
-        const playerMin = player.x - view.halfW + 1.8;
-        const playerMax = player.x + view.halfW - 1.8;
-        targetX = clamp(midpoint, Math.min(playerMin, playerMax), Math.max(playerMin, playerMax));
-      }
-    }
-
-    if (feet > 4) targetY = feet - 4;
+    const targetX = player.x;
+    const targetY = player.y;
 
     const minX = WORLD_LEFT + view.halfW;
     const maxX = WORLD_RIGHT - view.halfW;
@@ -776,10 +917,12 @@
   function simulate(dt) {
     game.time += dt;
 
-    // Portal cycle
-    game.portalTimer -= dt;
-    if (game.portalTimer <= 0) {
-      triggerWave();
+    // Wave interval only runs between cleared waves (and before wave 1).
+    if (game.inInterval) {
+      game.portalTimer -= dt;
+      if (game.portalTimer <= 0) {
+        triggerWave();
+      }
     }
 
     if (game.portalOpenT > 0) {
@@ -797,7 +940,6 @@
     updatePlayer(dt, true);
     updateMonsters(dt);
     updateBosses(dt);
-    updateBossBeams(dt);
     updateTowers(dt);
     updatePathShots(dt);
     updateFireballTowers(dt);
@@ -805,7 +947,19 @@
     updateBurns(dt);
     updateBolts(dt);
     updateHealers(dt);
+    updateHealerShots(dt);
     updateEffects(dt);
+
+    if (
+      game.waveActive &&
+      game.waveHasSpawned &&
+      game.spawnPlan.length === 0 &&
+      game.monsters.every((monster) => monster.dead)
+    ) {
+      game.waveActive = false;
+      game.inInterval = true;
+      game.portalTimer = WAVE_INTERVAL;
+    }
   }
 
   /* --------------------------------------------------------------------------
@@ -886,17 +1040,9 @@
     p.muzzle = Math.max(0, p.muzzle - dt);
     p.meleeCooldown = Math.max(0, p.meleeCooldown - dt);
     p.meleeComboTimer = Math.max(0, p.meleeComboTimer - dt);
+    p.fireTimer = Math.max(0, p.fireTimer - dt);
 
     updateAim();
-
-    if (allowCombat) {
-      p.fireTimer -= dt;
-      if (p.fireTimer <= 0) {
-        firePlayerBolt();
-        p.fireTimer += FIRE_INTERVAL;
-        if (p.fireTimer <= 0) p.fireTimer = FIRE_INTERVAL;
-      }
-    }
 
     // The hook itself extends even while the character keeps moving normally.
     if (p.grapple && (p.grapple.mode === "fly" || p.grapple.mode === "retract")) {
@@ -960,8 +1106,9 @@
     p.grounded = false;
     p.onPlatform = null;
 
-    // One-way platforms. Skip them briefly after pressing S.
-    if (p.vy <= 0 && p.dropTimer <= 0) {
+    // One-way platforms are build scaffolding only; in combat the player
+    // cannot stand on them.
+    if (!allowCombat && p.vy <= 0 && p.dropTimer <= 0) {
       for (const building of game.buildings) {
         if (!building.built || building.type !== "platform") continue;
         if (Math.abs(p.x - building.x) > 0.5 + p.halfW * 0.55) continue;
@@ -1222,7 +1369,10 @@
     game.spawnPlan.sort((a, b) => a.at - b.at);
     game.spawnClock = 0;
     game.portalOpenT = Math.max(PORTAL_OPEN_TIME, lastAt + 0.8);
-    game.portalTimer = WAVE_INTERVAL;
+    game.portalTimer = 0;
+    game.inInterval = false;
+    game.waveActive = true;
+    game.waveHasSpawned = false;
     syncWave(true);
     updateClock(true);
   }
@@ -1235,6 +1385,9 @@
     const triangle = kind === "triangle";
     const radius = triangle ? TRIANGLE_HW : MONSTER_R;
     const x = side * (PORTAL_X - PORTAL_VISIBLE_WIDTH / 2 - radius + 0.15);
+    const hpMultiplier = game.wave >= 5 ? 3 : game.wave >= 3 ? 2 : 1;
+    const maxHp = (triangle ? TRIANGLE_HP : MONSTER_HP) * hpMultiplier;
+    game.waveHasSpawned = true;
     game.monsters.push({
       x,
       y: triangle ? 1.5 : 1.2,
@@ -1246,8 +1399,8 @@
       halfW: triangle ? TRIANGLE_HW : MONSTER_R,
       halfH: triangle ? TRIANGLE_HH : MONSTER_R,
       collisionR: triangle ? TRIANGLE_HW : MONSTER_R,
-      hp: triangle ? TRIANGLE_HP : MONSTER_HP,
-      maxHp: triangle ? TRIANGLE_HP : MONSTER_HP,
+      hp: maxHp,
+      maxHp,
       reward: triangle ? TRIANGLE_REWARD : MONSTER_REWARD,
       damage: 1,
       grounded: false,
@@ -1260,6 +1413,7 @@
   }
 
   function spawnBoss() {
+    game.waveHasSpawned = true;
     game.monsters.push({
       x: -PORTAL_X + 1.25,
       y: BOSS_HH + 0.2,
@@ -1283,9 +1437,13 @@
       spawnT: 0,
       dead: false,
       boss: true,
-      attackTimer: BOSS_ATTACK_INTERVAL,
+      attackState: "idle",
+      attackTimer: 2,
+      warningTimer: 0,
       warnEquation: null,
       warnLine: null,
+      beam: null,
+      attacking: false,
       grabTimer: BOSS_GRAB_INTERVAL,
       grab: null,
       mouthTimer: 0,
@@ -1310,7 +1468,11 @@
           ? 0.65
           : 0.9;
       const speed = monster.boss ? baseSpeed : baseSpeed + Math.min(0.95, game.wave * 0.045);
-      const targetVx = Math.abs(dx) > 0.16 ? Math.sign(dx) * speed : 0;
+      const targetVx = monster.boss && monster.attacking
+        ? 0
+        : Math.abs(dx) > 0.16
+          ? Math.sign(dx) * speed
+          : 0;
       monster.kb *= Math.exp(-6 * dt);
       monster.vx = targetVx + monster.kb;
 
@@ -1437,42 +1599,72 @@
 
       if (boss.grab) {
         updateBossGrab(boss, dt);
-        boss.warnLine = null;
-        boss.warnEquation = null;
-        continue;
       }
 
-      boss.attackTimer -= dt;
-      if (boss.attackTimer <= BOSS_WARNING_TIME && boss.attackTimer > 0) {
+      if (!boss.grab) {
+        boss.grabTimer -= dt;
+        if (boss.grabTimer <= 0 && boss.attackState !== "warn") {
+          startBossGrab(boss);
+        }
+      }
+
+      if (boss.attackState === "idle" && !boss.grab) {
+        boss.attackTimer -= dt;
+        if (boss.attackTimer <= 0) {
+          boss.attackState = "warn";
+          boss.warningTimer = BOSS_WARNING_TIME;
+        }
+      }
+
+      if (boss.attackState === "warn") {
+        boss.warningTimer -= dt;
         const line = bossAimLine(boss);
         boss.warnLine = line;
         boss.warnEquation = line.text;
-      } else if (boss.attackTimer > BOSS_WARNING_TIME) {
-        boss.warnLine = null;
-        boss.warnEquation = null;
+        if (boss.warningTimer <= 0) {
+          const dx = line.x2 - line.x1;
+          const dy = line.y2 - line.y1;
+          const distance = Math.hypot(dx, dy) || 1;
+          const beam = {
+            x: line.x1,
+            y: line.y1,
+            dirX: dx / distance,
+            dirY: dy / distance,
+            elapsed: 0,
+            checked: false,
+            hit: false,
+            source: boss,
+          };
+          boss.beam = beam;
+          boss.attackState = "beam";
+          boss.attacking = true;
+          boss.warnLine = null;
+          boss.warnEquation = null;
+          game.bossBeams.push(beam);
+        }
       }
 
-      if (boss.attackTimer <= 0) {
-        const line = bossAimLine(boss);
-        game.bossBeams.push({
-          x1: line.x1,
-          y1: line.y1,
-          x2: line.x2,
-          y2: line.y2,
-          elapsed: 0,
-          duration: Math.max(0.14, Math.hypot(line.x2 - line.x1, line.y2 - line.y1) / BOSS_BEAM_SPEED),
-          life: 0,
-          hit: false,
-          source: boss,
-        });
-        boss.attackTimer = BOSS_ATTACK_INTERVAL;
-        boss.warnLine = null;
-        boss.warnEquation = null;
-      }
-
-      boss.grabTimer -= dt;
-      if (boss.grabTimer <= 0) {
-        startBossGrab(boss);
+      if (boss.attackState === "beam" && boss.beam) {
+        const beam = boss.beam;
+        beam.elapsed += dt;
+        if (!beam.checked && beam.elapsed >= 0.18) {
+          beam.checked = true;
+          const px = player.x - beam.x;
+          const py = player.y - beam.y;
+          const projection = px * beam.dirX + py * beam.dirY;
+          const perpendicular = Math.abs(px * beam.dirY - py * beam.dirX);
+          if (projection > 0 && perpendicular <= 0.62 && player.invuln <= 0) {
+            beam.hit = true;
+            damagePlayer(boss);
+          }
+        }
+        if (beam.elapsed >= BEAM_DURATION) {
+          game.bossBeams = game.bossBeams.filter((candidate) => candidate !== beam);
+          boss.beam = null;
+          boss.attackState = "idle";
+          boss.attackTimer = BOSS_ATTACK_GAP;
+          boss.attacking = Boolean(boss.grab);
+        }
       }
     }
   }
@@ -1503,6 +1695,7 @@
         startY: building.y,
       })),
     };
+    boss.attacking = true;
     boss.grabTimer = BOSS_GRAB_INTERVAL;
     boss.warnLine = null;
     boss.warnEquation = null;
@@ -1531,6 +1724,7 @@
         spawnDemolishParticles(building.x, building.y);
       }
       boss.grab = null;
+      boss.attacking = boss.attackState === "beam";
       return;
     }
 
@@ -1544,38 +1738,6 @@
     }
   }
 
-  function updateBossBeams(dt) {
-    for (const beam of game.bossBeams) {
-      beam.elapsed += dt;
-      const ratio = clamp(beam.elapsed / beam.duration, 0, 1);
-      const tipX = lerp(beam.x1, beam.x2, ratio);
-      const tipY = lerp(beam.y1, beam.y2, ratio);
-
-      if (!beam.hit && player.invuln <= 0) {
-        const hitT = segmentCircleT(
-          beam.x1,
-          beam.y1,
-          tipX,
-          tipY,
-          player.x,
-          player.y,
-          player.halfW + 0.22
-        );
-        if (hitT !== null) {
-          beam.hit = true;
-          damagePlayer(beam.source);
-        }
-      }
-
-      if (ratio >= 1) {
-        beam.life += dt;
-        if (beam.life > 0.2) beam.dead = true;
-      }
-    }
-
-    game.bossBeams = game.bossBeams.filter((beam) => !beam.dead);
-  }
-
   function dropBossWeapon(boss) {
     game.weaponDrop = {
       x: boss.x,
@@ -1586,7 +1748,7 @@
 
   function damagePlayer(monster) {
     game.hp -= monster.damage || 1;
-    player.invuln = 1.3;
+    player.invuln = PLAYER_IFRAME;
     player.vy = Math.max(player.vy, 3.8);
     player.kbx = Math.sign(player.x - monster.x || 1) * 3.2;
     monster.kb = -Math.sign(monster.x - player.x || 1) * 3.8;
@@ -1609,6 +1771,7 @@
       buildBar.hidden = true;
       controlHint.hidden = false;
     }
+    hideBuildTooltip();
     if (game.config) {
       game.config = null;
       configDialog.hidden = true;
@@ -1638,9 +1801,10 @@
         building.built = true;
         building.progress = 1;
         changed = true;
+        playSound("build");
         spawnBuildCompleteParticles(building);
         if (
-          (building.type === "tower" || building.type === "healer" || building.type === "fireball") &&
+          (building.type === "tower" || building.type === "fireball") &&
           !building.configured
         ) {
           requestBuildingConfig(building);
@@ -1653,7 +1817,7 @@
   }
 
   function requestBuildingConfig(building, edit = false) {
-    if (game.gameOver) return;
+    if (game.gameOver || building.type === "healer") return;
     if (building.configured && !edit) return;
     const exists = game.configQueue.some((entry) => entry.id === building.id);
     if (!exists) {
@@ -1668,6 +1832,7 @@
       const entry = game.configQueue.shift();
       const building = game.buildings.find((candidate) => candidate.id === entry.id);
       if (!building || !building.built || building.type === "platform") continue;
+      if (building.type === "healer") continue;
       if (building.configured && !entry.edit) continue;
       openConfigDialog(building, entry.edit);
       return;
@@ -1676,6 +1841,7 @@
 
   function openConfigDialog(building, editing = false) {
     game.config = { buildingId: building.id, type: building.type, editing };
+    hideBuildTooltip();
     keys.clear();
     configErrorEl.textContent = "";
     const centerY = building.y + 0.5;
@@ -2471,6 +2637,7 @@
       if (hitMonster) {
         const tangentY = shot.equationFn(shot.prevX + shot.direction * 0.08) - shot.prevY;
         damageMonster(hitMonster, shot.damage, shot.direction, tangentY * 10);
+        playSound("arrow");
         shot.dead = true;
         continue;
       }
@@ -2484,7 +2651,7 @@
 
   function updateHealers(dt) {
     for (const building of game.buildings) {
-      if (building.type !== "healer" || !building.built || !building.configured || building.bossGrabbed) {
+      if (building.type !== "healer" || !building.built || building.bossGrabbed) {
         continue;
       }
       building.pulse = Math.max(0, (building.pulse || 0) - dt * 1.8);
@@ -2492,7 +2659,29 @@
       if (building.healTimer <= 0) {
         building.healTimer += HEAL_INTERVAL;
         building.pulse = 1;
-        if (player.x > building.threshold && game.hp < MAX_HP) {
+        game.healerShots.push({
+          x: building.x,
+          y: building.y + HEALER_H * 0.62,
+          life: 5,
+          dead: false,
+        });
+      }
+    }
+  }
+
+  function updateHealerShots(dt) {
+    for (const shot of game.healerShots) {
+      shot.life -= dt;
+      if (shot.life <= 0) {
+        shot.dead = true;
+        continue;
+      }
+      const dx = player.x - shot.x;
+      const dy = player.y + 0.04 - shot.y;
+      const distance = Math.hypot(dx, dy);
+      if (distance <= 0.32) {
+        shot.dead = true;
+        if (game.hp < MAX_HP) {
           game.hp = Math.min(MAX_HP, game.hp + HEAL_AMOUNT);
           syncHealth();
           game.texts.push({
@@ -2501,11 +2690,17 @@
             text: `+${HEAL_AMOUNT}`,
             life: 0.9,
             maxLife: 0.9,
+            color: COLORS.green,
           });
           spawnHealParticles(player.x, player.y);
         }
+        continue;
       }
+      const speed = 8.5;
+      shot.x += (dx / distance) * speed * dt;
+      shot.y += (dy / distance) * speed * dt;
     }
+    game.healerShots = game.healerShots.filter((shot) => !shot.dead);
   }
 
   function updateFireballTowers(dt) {
@@ -2612,6 +2807,7 @@
       }
     }
 
+    playSound("fireball");
     spawnFireballBurst(impactX);
     spawnGroundHitParticles(impactX);
   }
@@ -2663,6 +2859,7 @@
         bolt.x = oldX + (newX - oldX) * hitT;
         bolt.y = oldY + (newY - oldY) * hitT;
         damageMonster(hitMonster, bolt.damage, bolt.vx, bolt.vy);
+        playSound("arrow");
         bolt.dead = true;
         continue;
       }
@@ -2797,6 +2994,10 @@
             }
           }
           monster.grab = null;
+        }
+        if (monster.beam) {
+          game.bossBeams = game.bossBeams.filter((beam) => beam !== monster.beam);
+          monster.beam = null;
         }
         dropBossWeapon(monster);
       }
@@ -3079,8 +3280,7 @@
         progress: 0,
         startedAt: performance.now(),
         supportId: support.platform ? support.platform.id : null,
-        configured: false,
-        threshold: null,
+        configured: true,
         healTimer: HEAL_INTERVAL,
         pulse: 0,
       });
@@ -3089,6 +3289,7 @@
     }
 
     if (tool === "fireball") {
+      if (countTurrets() >= MAX_TURRETS) return;
       const check = validateFireball(x, support);
       if (!check.ok) return;
       spendPoints(COST.fireball);
@@ -3117,6 +3318,7 @@
       return;
     }
 
+    if (countTurrets() >= MAX_TURRETS) return;
     const check = validateTower(x, support);
     if (!check.ok) return;
     spendPoints(COST.tower);
@@ -3143,10 +3345,93 @@
     spawnBuildStartParticles(x, support.y);
   }
 
+  function countTurrets() {
+    return game.buildings.filter(
+      (building) => building.type === "tower" || building.type === "fireball"
+    ).length;
+  }
+
   function spendPoints(amount) {
     game.points = Math.max(0, game.points - amount);
     syncPoints(true);
     syncBuildAffordability();
+  }
+
+  function hideBuildTooltip() {
+    buildTooltipEl.hidden = true;
+  }
+
+  function updateBuildTooltip() {
+    if (!game || !game.started || !game.build.active || game.config || !mouse.inside) {
+      hideBuildTooltip();
+      return;
+    }
+    const point = mouseWorld();
+    const building = findBuildingAt(point.x, point.y);
+    if (!building) {
+      hideBuildTooltip();
+      return;
+    }
+
+    const title =
+      building.type === "tower"
+        ? "箭塔"
+        : building.type === "fireball"
+          ? "火球炮塔"
+          : building.type === "healer"
+            ? "治疗仪"
+            : "平台";
+    buildTooltipEl.innerHTML = "";
+    const heading = document.createElement("b");
+    heading.textContent = title;
+    buildTooltipEl.appendChild(heading);
+
+    const line = (text, className = "") => {
+      const element = document.createElement("div");
+      element.textContent = text;
+      if (className) element.className = className;
+      buildTooltipEl.appendChild(element);
+    };
+
+    if (!building.built) {
+      line(`施工中 ${Math.round((building.progress || 0) * 100)}%`, "tooltip-muted");
+    } else if (building.type === "tower") {
+      line(`伤害 ${TOWER_DAMAGE} · 间隔 ${TOWER_FIRE_INTERVAL}s`);
+      if (building.configured && building.equationSource) {
+        line(building.equationSource, "tooltip-equation");
+        line(
+          `定义域 x ${building.direction > 0 ? ">" : "<"} ${formatNumber(building.x)}`,
+          "tooltip-muted"
+        );
+      } else {
+        line("方程待设置", "tooltip-muted");
+      }
+    } else if (building.type === "fireball") {
+      line(`伤害 ${FIREBALL_DAMAGE} · 间隔 ${FIREBALL_INTERVAL}s`);
+      line(`灼烧 ${BURN_DURATION}s · 每秒 1 伤害`, "tooltip-muted");
+      if (building.configured && building.equationSource) {
+        line(building.equationSource, "tooltip-equation");
+        line(
+          `定义域 x ${building.direction > 0 ? ">" : "<"} ${formatNumber(building.x)}`,
+          "tooltip-muted"
+        );
+      } else {
+        line("方程待设置", "tooltip-muted");
+      }
+    } else if (building.type === "healer") {
+      line(`每 ${HEAL_INTERVAL}s 恢复 ${HEAL_AMOUNT} HP`);
+    } else {
+      line("可承载建筑", "tooltip-muted");
+    }
+
+    line(`造价 ${building.cost}`, "tooltip-muted");
+    buildTooltipEl.hidden = false;
+    const width = buildTooltipEl.offsetWidth;
+    const height = buildTooltipEl.offsetHeight;
+    const left = clamp(mouse.sx + 14, 8, Math.max(8, W - width - 8));
+    const top = clamp(mouse.sy + 14, 8, Math.max(8, H - height - 8));
+    buildTooltipEl.style.left = `${left}px`;
+    buildTooltipEl.style.top = `${top}px`;
   }
 
   function findBuildingAt(x, y) {
@@ -3474,6 +3759,7 @@
     drawPortals();
     drawPlatforms();
     drawHealers();
+    drawHealerShots();
     drawTowerPaths();
     drawTowers();
     drawFireballTowers();
@@ -3485,13 +3771,14 @@
     drawFireballs();
     drawGrapple();
     drawPlayer();
-    drawMeleeEffects();
     drawWeaponDrop();
     drawParticles();
     drawBuildOverlayWorld();
     drawConfigPreview();
     ctx.restore();
 
+    drawMeleeEffects();
+    drawBossBeamScreen();
     drawFloatingTexts();
     drawBossEquationsScreen();
     drawBuildOverlayScreen();
@@ -3704,8 +3991,26 @@
     ctx.restore();
   }
 
+  function drawHealerShots() {
+    for (const shot of game.healerShots) {
+      ctx.save();
+      ctx.fillStyle = "rgba(47,184,111,0.2)";
+      ctx.beginPath();
+      ctx.arc(shot.x, shot.y, 0.22, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = COLORS.green;
+      ctx.beginPath();
+      ctx.arc(shot.x, shot.y, 0.09, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = COLORS.greenLight;
+      ctx.beginPath();
+      ctx.arc(shot.x - 0.025, shot.y + 0.025, 0.035, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
   function drawHealers() {
-    const view = viewBounds();
     for (const building of game.buildings) {
       if (building.type !== "healer") continue;
       if (!building.built) {
@@ -3713,24 +4018,10 @@
         continue;
       }
 
-      const editingThis = game.config && game.config.buildingId === building.id;
-      if (building.configured && !editingThis) {
-        ctx.save();
-        ctx.strokeStyle = "rgba(11,11,11,0.10)";
-        ctx.lineWidth = px(1);
-        ctx.setLineDash([px(3), px(5)]);
-        ctx.beginPath();
-        ctx.moveTo(building.threshold, view.bottom);
-        ctx.lineTo(building.threshold, view.top);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.restore();
-      }
-
       if (building.pulse > 0) {
-        const radius = lerp(1.1, 4.2, 1 - building.pulse);
+        const radius = lerp(1.1, 3.2, 1 - building.pulse);
         ctx.save();
-        ctx.strokeStyle = `rgba(11,11,11,${0.22 * building.pulse})`;
+        ctx.strokeStyle = `rgba(47,184,111,${0.28 * building.pulse})`;
         ctx.lineWidth = px(1);
         ctx.beginPath();
         ctx.arc(building.x, building.y + HEALER_H / 2, radius, 0, Math.PI * 2);
@@ -4099,40 +4390,20 @@
         ctx.fill();
       }
 
-      if (monster.shape === "diamond") {
-        const barW = 1.7;
-        const barH = 0.09;
-        const ratio = clamp(monster.hp / monster.maxHp, 0, 1);
-        ctx.strokeStyle = "#fff";
-        ctx.lineWidth = px(1.1) / drawScale;
-        ctx.strokeRect(-barW / 2, -barH / 2, barW, barH);
-        ctx.fillStyle = "#fff";
-        ctx.fillRect(-barW / 2, -barH / 2, barW * ratio, barH);
+      const barW = monster.shape === "diamond" ? 2.35 : monster.shape === "triangle" ? 1.12 : 0.86;
+      const barH = monster.shape === "diamond" ? 0.11 : 0.075;
+      const barY = (monster.shape === "circle" ? monster.r : monster.halfH) + 0.14;
+      const ratio = clamp(monster.hp / monster.maxHp, 0, 1);
+      ctx.fillStyle = "rgba(11,11,11,0.14)";
+      ctx.fillRect(-barW / 2, barY, barW, barH);
+      ctx.fillStyle = COLORS.ink;
+      ctx.fillRect(-barW / 2, barY, barW * ratio, barH);
+      ctx.strokeStyle = "rgba(11,11,11,0.32)";
+      ctx.lineWidth = px(0.8) / drawScale;
+      ctx.strokeRect(-barW / 2, barY, barW, barH);
 
-        if (monster.mouthTimer > 0) {
-          drawBossMouth(monster.mouthTimer);
-        }
-      } else if (scaleIn > 0.6) {
-        ctx.fillStyle = "#fff";
-        const pipR = px(1.55) / drawScale;
-        if (monster.shape === "triangle") {
-          for (let i = 0; i < monster.hp; i += 1) {
-            const row = Math.floor(i / 5);
-            const column = i % 5;
-            const x = (column - 2) * 0.19;
-            const y = -0.22 + row * 0.22;
-            ctx.beginPath();
-            ctx.arc(x, y, pipR, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        } else {
-          for (let i = 0; i < monster.hp; i += 1) {
-            const offset = (i - (monster.hp - 1) / 2) * 0.105;
-            ctx.beginPath();
-            ctx.arc(offset, 0.015, pipR, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        }
+      if (monster.shape === "diamond" && monster.mouthTimer > 0) {
+        drawBossMouth(monster.mouthTimer);
       }
 
       if (monster.flash > 0.02) {
@@ -4272,36 +4543,59 @@
       }
     }
 
+  }
+
+  function drawBossBeamScreen() {
+    if (!beamSheetReady || !game.bossBeams.length) return;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
     for (const beam of game.bossBeams) {
-      const ratio = clamp(beam.elapsed / beam.duration, 0, 1);
-      const tipX = lerp(beam.x1, beam.x2, ratio);
-      const tipY = lerp(beam.y1, beam.y2, ratio);
-      const alpha = ratio < 1 ? 1 : clamp(1 - (beam.life || 0) / 0.2, 0, 1);
+      const frame = Math.min(
+        BEAM_META.total - 1,
+        Math.floor(beam.elapsed * BEAM_META.fps)
+      );
+      const column = frame % BEAM_META.columns;
+      const row = Math.floor(frame / BEAM_META.columns);
+      const sourceX = column * BEAM_META.frameWidth;
+      const sourceY = row * BEAM_META.frameHeight;
+      const origin = worldToScreen(beam.x, beam.y);
+      const far = worldToScreen(
+        beam.x + beam.dirX * 80,
+        beam.y + beam.dirY * 80
+      );
+      const angle = Math.atan2(far.y - origin.y, far.x - origin.x);
+
       ctx.save();
-      ctx.globalAlpha = alpha;
-      if (beamRuneReady) {
-        ctx.globalAlpha = alpha * 0.62;
-        ctx.drawImage(beamRuneImage, beam.x1 - 1.05, beam.y1 - 1.62, 2.1, 1.66);
-        ctx.globalAlpha = alpha;
-      }
-      ctx.strokeStyle = "rgba(220,63,49,0.32)";
-      ctx.lineWidth = px(15);
-      ctx.lineCap = "round";
-      ctx.beginPath();
-      ctx.moveTo(beam.x1, beam.y1);
-      ctx.lineTo(tipX, tipY);
-      ctx.stroke();
-      ctx.strokeStyle = "rgba(255,255,255,0.8)";
-      ctx.lineWidth = px(2.4);
-      ctx.beginPath();
-      ctx.moveTo(beam.x1, beam.y1);
-      ctx.lineTo(tipX, tipY);
-      ctx.stroke();
-      ctx.strokeStyle = COLORS.red;
-      ctx.lineWidth = px(1.1);
-      ctx.beginPath();
-      ctx.arc(beam.x1, beam.y1, 0.38, 0, Math.PI * 2);
-      ctx.stroke();
+      ctx.translate(origin.x, origin.y);
+
+      const baseWidth = 2.35 * scale;
+      const baseHeight = baseWidth * 0.35;
+      ctx.drawImage(
+        beamSheetImage,
+        sourceX,
+        sourceY + 150,
+        BEAM_META.frameWidth,
+        70,
+        -baseWidth / 2,
+        -baseHeight * 0.72,
+        baseWidth,
+        baseHeight
+      );
+
+      ctx.rotate(angle + Math.PI / 2);
+      const beamWidth = 0.78 * scale;
+      const beamLength = Math.hypot(W, H) * 1.7;
+      ctx.drawImage(
+        beamSheetImage,
+        sourceX + 70,
+        sourceY,
+        60,
+        155,
+        -beamWidth / 2,
+        -beamLength,
+        beamWidth,
+        beamLength
+      );
       ctx.restore();
     }
   }
@@ -4495,30 +4789,37 @@
       ctx.stroke();
     }
 
-    if (p.hasMelee) {
+    if (p.hasMelee && p.weapon === "ranged") {
       ctx.save();
       if (weaponImageReady) {
         ctx.translate(-0.48, -0.04);
         ctx.rotate(-0.42);
         ctx.drawImage(weaponImage, -0.38, -0.78, 0.76, 0.76);
       } else {
-        ctx.translate(-0.3, -0.08);
-        ctx.rotate(-1.02);
-        ctx.fillStyle = COLORS.ink;
-        ctx.fillRect(-0.035, -0.42, 0.07, 0.52);
         ctx.fillStyle = COLORS.cyanDark;
-        ctx.fillRect(-0.06, -0.57, 0.12, 0.18);
+        ctx.fillRect(-0.42, -0.45, 0.12, 0.4);
         ctx.fillStyle = COLORS.cyan;
-        ctx.fillRect(-0.075, -0.72, 0.15, 0.2);
-        ctx.fillStyle = COLORS.cyanLight;
-        ctx.fillRect(-0.05, -0.82, 0.1, 0.13);
+        ctx.fillRect(-0.46, -0.55, 0.18, 0.16);
       }
       ctx.restore();
     }
 
-    drawCrossbowMechanism(0.02, 0, p.aimAngle, 1.18, p.recoil, PLAYER_DRAW_SCALE);
+    if (p.weapon === "ranged") {
+      drawCrossbowMechanism(0.02, 0, p.aimAngle, 1.18, p.recoil, PLAYER_DRAW_SCALE);
+    } else if (p.hasMelee) {
+      ctx.save();
+      ctx.translate(0.28, 0.02);
+      ctx.rotate(p.aimAngle - 0.35);
+      if (weaponImageReady) {
+        ctx.drawImage(weaponImage, -0.18, -0.68, 0.4, 0.72);
+      } else {
+        ctx.fillStyle = COLORS.cyan;
+        ctx.fillRect(-0.04, -0.7, 0.09, 0.55);
+      }
+      ctx.restore();
+    }
 
-    if (p.muzzle > 0) {
+    if (p.muzzle > 0 && p.weapon === "ranged") {
       ctx.save();
       ctx.rotate(p.aimAngle);
       ctx.strokeStyle = `rgba(11,11,11,${p.muzzle / 0.075})`;
@@ -4538,51 +4839,44 @@
   }
 
   function drawMeleeEffects() {
+    if (!bladeSweepReady || !game.meleeEffects.length) return;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
     for (const effect of game.meleeEffects) {
       const progress = clamp(1 - effect.life / effect.maxLife, 0, 1);
-      const alpha = clamp(effect.life / effect.maxLife, 0, 1);
-      const pixel = px(3.5);
+      const frame = Math.min(
+        BLADE_META.total - 1,
+        Math.floor(progress * BLADE_META.total)
+      );
+      const column = frame % BLADE_META.columns;
+      const row = Math.floor(frame / BLADE_META.columns);
+      const sourceX = column * BLADE_META.frameWidth;
+      const sourceY = row * BLADE_META.frameHeight;
+      const origin = worldToScreen(effect.x, effect.y);
+      const forward = worldToScreen(
+        effect.x + Math.cos(effect.angle),
+        effect.y + Math.sin(effect.angle)
+      );
+      const angle = Math.atan2(forward.y - origin.y, forward.x - origin.x);
+      const width = 6.3 * scale;
+      const height = width * (BLADE_META.frameHeight / BLADE_META.frameWidth);
+      const pivotX = 104;
+      const pivotY = 70;
+
       ctx.save();
-      ctx.globalAlpha = alpha;
-
-      if (effect.stage === 0) {
-        const start = effect.angle - 1.18;
-        const sweep = Math.min(1, progress * 1.5) * 2.36;
-        const count = 34;
-        for (let i = 0; i <= count; i += 1) {
-          const t = i / count;
-          const angle = start + sweep * t;
-          const radius = 1.28 + Math.sin(t * Math.PI) * 0.35;
-          const x = effect.x + Math.cos(angle) * radius;
-          const y = effect.y + Math.sin(angle) * radius;
-          ctx.fillStyle = i % 3 === 0 ? COLORS.cyanLight : COLORS.cyan;
-          ctx.fillRect(x - pixel / 2, y - pixel / 2, pixel, pixel);
-          if (i % 4 === 0) {
-            ctx.fillStyle = COLORS.cyanDark;
-            ctx.fillRect(x - pixel, y - pixel / 2, pixel * 0.7, pixel * 0.7);
-          }
-        }
-      } else if (effect.stage === 1) {
-        const length = 0.55 + progress * 2.1;
-        for (let d = 0.15; d <= length; d += 0.075) {
-          const wobble = Math.sin(d * 19) * 0.08;
-          const x = effect.x + Math.cos(effect.angle) * d - Math.sin(effect.angle) * wobble;
-          const y = effect.y + Math.sin(effect.angle) * d + Math.cos(effect.angle) * wobble;
-          ctx.fillStyle = d > length - 0.3 ? COLORS.cyanLight : COLORS.cyan;
-          ctx.fillRect(x - pixel / 2, y - pixel / 2, pixel, pixel);
-        }
-      } else {
-        const count = 52;
-        for (let i = 0; i < count; i += 1) {
-          const angle = (i / count) * Math.PI * 2 + progress * 4.2;
-          const radius = 1.72 + Math.sin(i * 1.7) * 0.2;
-          const x = effect.x + Math.cos(angle) * radius;
-          const y = effect.y + Math.sin(angle) * radius;
-          ctx.fillStyle = i % 4 === 0 ? COLORS.cyanLight : COLORS.cyan;
-          ctx.fillRect(x - pixel / 2, y - pixel / 2, pixel, pixel);
-        }
-      }
-
+      ctx.translate(origin.x, origin.y);
+      ctx.rotate(angle);
+      ctx.drawImage(
+        bladeSweepImage,
+        sourceX,
+        sourceY,
+        BLADE_META.frameWidth,
+        BLADE_META.frameHeight,
+        (-pivotX / BLADE_META.frameWidth) * width,
+        (-pivotY / BLADE_META.frameHeight) * height,
+        width,
+        height
+      );
       ctx.restore();
     }
   }
@@ -4638,8 +4932,10 @@
     for (const text of game.texts) {
       const screen = worldToScreen(text.x, text.y);
       const alpha = clamp(text.life / text.maxLife, 0, 1);
-      ctx.fillStyle = `rgba(11,11,11,${alpha})`;
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = text.color || COLORS.ink;
       ctx.fillText(text.text, screen.x, screen.y);
+      ctx.globalAlpha = 1;
     }
   }
 
@@ -4970,6 +5266,7 @@
             grounded: player.grounded,
             grapple: Boolean(player.grapple),
             grappleMode: player.grapple ? player.grapple.mode : null,
+            aimAngle: player.aimAngle,
           },
           monsters: game.monsters.map((m) => ({
             x: m.x,
@@ -4981,6 +5278,9 @@
             warnEquation: m.warnEquation || null,
             grabPhase: m.grab ? m.grab.phase : null,
             mouthTimer: m.mouthTimer || 0,
+            attackState: m.attackState || null,
+            attackTimer: m.attackTimer,
+            beamElapsed: m.beam ? m.beam.elapsed : null,
           })),
           buildings: game.buildings.map((b) => ({
             id: b.id,
@@ -5005,6 +5305,10 @@
           fireballs: game.fireballs.length,
           fireballShots: game.fireballShots,
           burns: game.burns.map((burn) => ({ x: burn.x, life: burn.life })),
+          healerShots: game.healerShots.length,
+          waveActive: game.waveActive,
+          waveHasSpawned: game.waveHasSpawned,
+          inInterval: game.inInterval,
 
           portalTimer: game.portalTimer,
           portalOpenT: game.portalOpenT,
@@ -5018,6 +5322,7 @@
           started: game.started,
           character: game.character,
           hasMelee: player.hasMelee,
+          weapon: player.weapon,
           weaponDrop: game.weaponDrop ? { x: game.weaponDrop.x, y: game.weaponDrop.y } : null,
           meleeCombo: player.meleeCombo,
           meleeEffects: game.meleeEffects.length,
@@ -5033,9 +5338,11 @@
         syncPoints(false);
       },
       openPortalNow() {
+        game.inInterval = true;
         game.portalTimer = 0.03;
       },
       setPortalTimer(seconds) {
+        game.inInterval = true;
         game.portalTimer = seconds;
       },
       setPlayer(x, y) {
@@ -5064,7 +5371,7 @@
       },
       giveMelee() {
         player.hasMelee = true;
-        meleeHintEl.hidden = false;
+        updateWeaponHint();
       },
       clearMonsters() {
         game.monsters = [];
