@@ -378,15 +378,20 @@ body.is-building .control-hint {
 
 .hud-readouts {
   position: absolute;
-  left: 18px;
-  top: 56px;
+  left: 50%;
+  top: 58px;
   z-index: 4;
   display: flex;
-  gap: 14px;
-  color: #8a867c;
+  gap: 18px;
+  padding: 6px 14px;
+  border: 1px solid #e5e1d7;
+  background: rgba(255, 255, 255, 0.9);
+  color: #1a1a18;
   font-family: var(--sans);
-  font-size: 9px;
-  letter-spacing: 0.06em;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  transform: translateX(-50%);
   pointer-events: none;
   white-space: nowrap;
 }
@@ -398,10 +403,10 @@ body.is-building .control-hint {
 .hud-readouts span + span::before {
   content: "";
   position: absolute;
-  left: -8px;
+  left: -10px;
   top: 50%;
-  width: 2px;
-  height: 2px;
+  width: 3px;
+  height: 3px;
   border-radius: 50%;
   background: #b7b2a7;
   transform: translateY(-50%);
@@ -412,7 +417,7 @@ body.is-building .control-hint {
 .skip-wave {
   position: absolute;
   left: 50%;
-  top: 56px;
+  top: 104px;
   z-index: 7;
   height: 28px;
   padding: 0 15px;
@@ -436,6 +441,23 @@ body.is-building .control-hint {
 .skip-wave:focus-visible {
   outline: 2px solid var(--blue);
   outline-offset: 3px;
+}
+
+.build-time-notice {
+  position: absolute;
+  left: 50%;
+  bottom: 88px;
+  z-index: 8;
+  padding: 5px 11px;
+  border: 1px solid rgba(11, 11, 11, 0.28);
+  background: rgba(255, 255, 255, 0.94);
+  color: #6f6b62;
+  font-family: var(--sans);
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
 }
 
 /* ---------- Center tutorial ---------- */

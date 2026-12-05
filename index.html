@@ -43,11 +43,12 @@
     </header>
 
     <div class="hud-readouts" aria-live="polite">
-      <span id="turretCapacity">0/15 炮台</span>
+      <span id="turretCapacity">0/10 炮台</span>
       <span id="levelReadout">Lv.1 · 0/50</span>
     </div>
 
     <button id="skipWaveBtn" class="skip-wave" type="button" hidden>跳过</button>
+    <div id="buildTimeNotice" class="build-time-notice" hidden>建造暂停 · 仅战斗模式计时</div>
 
     <div id="controlHint" class="control-hint" aria-label="操控方式">
       <span><kbd>A</kbd><kbd>D</kbd> 移动</span>
@@ -95,16 +96,27 @@
         <kbd>SPACE</kbd>
         <span>跳跃</span>
       </div>
+      <div class="tutorial-line">
+        <span>左键</span>
+        <span>攻击</span>
+      </div>
     </div>
 
     <div id="tutorialTwo" class="tutorial" aria-live="polite" hidden>
       <div class="tutorial-line">
         <span>右键</span>
-        <span>任意位置 建造</span>
+        <span>建造第一座攻击塔</span>
       </div>
       <div class="tutorial-line">
         <kbd>E</kbd>
         <span>建造模式 勾爪</span>
+      </div>
+    </div>
+
+    <div id="levelUpGuide" class="tutorial" aria-live="polite" hidden>
+      <div class="tutorial-line">
+        <span>建造模式</span>
+        <span>左键点击炮塔升级</span>
       </div>
     </div>
 
