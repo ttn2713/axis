@@ -30,6 +30,10 @@
   const configConfirmBtn = document.getElementById("configConfirm");
   const tutorialOneEl = document.getElementById("tutorialOne");
   const tutorialTwoEl = document.getElementById("tutorialTwo");
+  const mainMenuEl = document.getElementById("mainMenu");
+  const startGameBtn = document.getElementById("startGameBtn");
+  const characterCards = Array.from(document.querySelectorAll(".character-card"));
+  const meleeHintEl = document.getElementById("meleeHint");
   const toolButtons = Array.from(document.querySelectorAll(".build-tool"));
 
   /* Constants */
@@ -96,6 +100,21 @@
   const BURN_DURATION = 5;
   const BURN_INTERVAL = 1;
   const BURN_DAMAGE = 1;
+  const BOSS_HP = 25;
+  const BOSS_HW = 1.5;
+  const BOSS_HH = 2;
+  const BOSS_DAMAGE = 5;
+  const BOSS_REWARD = 500;
+  const BOSS_SPEED = 0.34;
+  const BOSS_ATTACK_INTERVAL = 2;
+  const BOSS_WARNING_TIME = 1.5;
+  const BOSS_GRAB_INTERVAL = 5;
+  const BOSS_GRAB_COUNT = 2;
+  const BOSS_BEAM_SPEED = 28;
+  const MELEE_RANGE = 1.8;
+  const MELEE_DAMAGE = [3, 4, 5];
+  const MELEE_COOLDOWN = 0.24;
+  const MELEE_COMBO_WINDOW = 1;
 
   const COLORS = {
     ink: "#0b0b0b",
@@ -106,6 +125,9 @@
     muted: "#aaa69c",
     faint: "#d8d4c9",
     white: "#ffffff",
+    cyan: "#19e3c8",
+    cyanLight: "#c7fff8",
+    cyanDark: "#0b8f86",
   };
 
   /* View state */
@@ -124,9 +146,25 @@
   let lastTimestamp = 0;
   let debugEnabled = false;
   let tutorialTimers = [];
+  let selectedCharacter = "mouse";
+  let configCardPos = null;
+  let configDrag = null;
 
   const keys = new Set();
   const mouse = { sx: 0, sy: 0, inside: false };
+  const weaponImage = new Image();
+  let weaponImageReady = false;
+  weaponImage.addEventListener("load", () => {
+    weaponImageReady = true;
+  });
+  weaponImage.src = "weapon.png";
+
+  const beamRuneImage = new Image();
+  let beamRuneReady = false;
+  beamRuneImage.addEventListener("load", () => {
+    beamRuneReady = true;
+  });
+  beamRuneImage.src = "beam-rune.png";
 
   /* --------------------------------------------------------------------------
      Setup
@@ -159,6 +197,9 @@
     canvas.width = Math.round(W * DPR);
     canvas.height = Math.round(H * DPR);
     scale = Math.min(W, H) / VIEW_SIZE;
+    if (game && game.config) {
+      window.requestAnimationFrame(clampConfigCardPosition);
+    }
   }
 
   function resetGame() {
@@ -184,12 +225,19 @@
       nextBuildingId: 1,
       kills: 0,
       gameOver: false,
+      started: false,
+      character: selectedCharacter,
       config: null,
+      configPreview: null,
       configQueue: [],
       build: {
         active: false,
         tool: "platform",
       },
+      bossBeams: [],
+      bossTelegraphs: [],
+      weaponDrop: null,
+      meleeEffects: [],
     };
 
     player = {
@@ -213,24 +261,43 @@
       grapple: null,
       grappleCd: 0,
       bob: 0,
+      character: selectedCharacter,
+      hasMelee: false,
+      meleeCombo: 0,
+      meleeComboTimer: 0,
+      meleeCooldown: 0,
+      meleeSwing: null,
     };
 
     camX = 0;
     camY = 0;
     camTargetX = 0;
     camTargetY = 0;
+    configCardPos = null;
     keys.clear();
     gameOverEl.hidden = true;
     configDialog.hidden = true;
+    mainMenuEl.hidden = false;
     document.body.classList.remove("is-building");
     buildBar.hidden = true;
     controlHint.hidden = false;
+    meleeHintEl.hidden = true;
+    hideTutorials();
 
     selectTool("platform", false);
     syncHealth();
     syncPoints(false);
     syncWave(false);
     syncBuildAffordability();
+    updateClock(true);
+  }
+
+  function startGame() {
+    game.started = true;
+    game.character = selectedCharacter;
+    player.character = selectedCharacter;
+    mainMenuEl.hidden = true;
+    game.portalTimer = FIRST_WAVE_DELAY;
     updateClock(true);
     startTutorials();
   }
@@ -295,10 +362,32 @@
       restartBtn.blur();
     });
 
+    startGameBtn.addEventListener("click", () => {
+      startGame();
+      startGameBtn.blur();
+    });
+
+    for (const card of characterCards) {
+      card.addEventListener("click", () => {
+        selectedCharacter = card.dataset.character;
+        player.character = selectedCharacter;
+        for (const candidate of characterCards) {
+          const selected = candidate === card;
+          candidate.classList.toggle("is-selected", selected);
+          candidate.setAttribute("aria-checked", selected ? "true" : "false");
+        }
+        card.blur();
+      });
+    }
+
     configForm.addEventListener("submit", (event) => {
       event.preventDefault();
       submitConfig();
     });
+
+    configTitleEl.addEventListener("pointerdown", beginConfigDrag);
+    window.addEventListener("pointermove", moveConfigDrag);
+    window.addEventListener("pointerup", endConfigDrag);
 
     for (const button of toolButtons) {
       button.addEventListener("click", () => {
@@ -317,7 +406,7 @@
   }
 
   function onPointerDown(event) {
-    if (!game || game.config) return;
+    if (!game || game.config || !game.started) return;
     const rect = canvas.getBoundingClientRect();
     mouse.sx = event.clientX - rect.left;
     mouse.sy = event.clientY - rect.top;
@@ -325,6 +414,14 @@
 
     if (event.button === 2) {
       event.preventDefault();
+      if (!game.config) {
+        const point = mouseWorld();
+        const target = findBuildingAt(point.x, point.y);
+        if (target && target.built && target.type !== "platform") {
+          requestBuildingConfig(target, true);
+          return;
+        }
+      }
       toggleBuildMode();
       return;
     }
@@ -332,11 +429,16 @@
     if (event.button === 0 && game.build.active && !game.gameOver) {
       const point = mouseWorld();
       applyBuildAction(point.x, point.y);
+      return;
+    }
+
+    if (event.button === 0 && !game.build.active && player.hasMelee) {
+      startMeleeAttack();
     }
   }
 
   function onKeyDown(event) {
-    if (!game) return;
+    if (!game || !game.started) return;
 
     if (game.config) return;
 
@@ -395,6 +497,10 @@
       keys.add(event.code);
     }
 
+    if (event.code === "KeyE" && !event.repeat) {
+      tryPickupWeapon();
+    }
+
     if ((event.code === "Space" || event.code === "KeyW") && !event.repeat) {
       if (event.code === "Space") releaseGrapple();
       tryJump();
@@ -419,6 +525,67 @@
       player.grapple = null;
       player.grappleCd = 0.16;
     }
+  }
+
+  function tryPickupWeapon() {
+    const drop = game.weaponDrop;
+    if (!drop) return;
+    if (Math.hypot(player.x - drop.x, player.y - drop.y) > 1.35) return;
+    game.weaponDrop = null;
+    player.hasMelee = true;
+    meleeHintEl.hidden = false;
+    spawnCyanBurst(drop.x, drop.y, 14);
+  }
+
+  function startMeleeAttack() {
+    if (!player.hasMelee || player.meleeCooldown > 0 || game.build.active || game.config) return;
+    const stage = player.meleeComboTimer > 0 ? player.meleeCombo : 0;
+    const angle = player.aimAngle;
+    player.meleeCooldown = MELEE_COOLDOWN;
+    player.meleeCombo = (stage + 1) % 3;
+    player.meleeComboTimer = MELEE_COMBO_WINDOW;
+
+    const effect = {
+      x: player.x,
+      y: player.y,
+      angle,
+      stage,
+      life: 0.28,
+      maxLife: 0.28,
+    };
+    game.meleeEffects.push(effect);
+
+    const damage = MELEE_DAMAGE[stage];
+    for (const monster of game.monsters) {
+      if (monster.dead) continue;
+      const dx = monster.x - player.x;
+      const dy = monster.y - player.y;
+      const distance = Math.hypot(dx, dy);
+      let hit = false;
+
+      if (stage === 0) {
+        const delta = angleDifference(Math.atan2(dy, dx), angle);
+        hit = distance <= MELEE_RANGE + monster.collisionR && Math.abs(delta) <= 1.18;
+      } else if (stage === 1) {
+        const endX = player.x + Math.cos(angle) * 2.5;
+        const endY = player.y + Math.sin(angle) * 2.5;
+        const t = segmentMonsterT(player.x, player.y, endX, endY, monster);
+        hit = t !== null && t > 0.05;
+      } else {
+        hit = distance <= 2.1 + monster.collisionR;
+      }
+
+      if (hit) {
+        damageMonster(monster, damage, dx || Math.cos(angle), dy || Math.sin(angle));
+      }
+    }
+  }
+
+  function angleDifference(a, b) {
+    let difference = a - b;
+    while (difference > Math.PI) difference -= Math.PI * 2;
+    while (difference < -Math.PI) difference += Math.PI * 2;
+    return difference;
   }
 
   function tryDropThroughPlatform() {
@@ -542,6 +709,10 @@
   }
 
   function tick(dt) {
+    if (!game.started) {
+      return;
+    }
+
     if (game.config) {
       updateClock(false);
       return;
@@ -577,6 +748,16 @@
 
     if (player.x > 5) targetX = player.x - 5;
     else if (player.x < -5) targetX = player.x + 5;
+
+    if (!game.build.active && !game.gameOver) {
+      const boss = game.monsters.find((monster) => monster.boss && !monster.dead);
+      if (boss) {
+        const midpoint = (player.x + boss.x) / 2;
+        const playerMin = player.x - view.halfW + 1.8;
+        const playerMax = player.x + view.halfW - 1.8;
+        targetX = clamp(midpoint, Math.min(playerMin, playerMax), Math.max(playerMin, playerMax));
+      }
+    }
 
     if (feet > 4) targetY = feet - 4;
 
@@ -615,6 +796,8 @@
 
     updatePlayer(dt, true);
     updateMonsters(dt);
+    updateBosses(dt);
+    updateBossBeams(dt);
     updateTowers(dt);
     updatePathShots(dt);
     updateFireballTowers(dt);
@@ -701,6 +884,8 @@
     p.grappleCd = Math.max(0, p.grappleCd - dt);
     p.recoil = Math.max(0, p.recoil - dt * 9);
     p.muzzle = Math.max(0, p.muzzle - dt);
+    p.meleeCooldown = Math.max(0, p.meleeCooldown - dt);
+    p.meleeComboTimer = Math.max(0, p.meleeComboTimer - dt);
 
     updateAim();
 
@@ -1029,6 +1214,11 @@
       }
     }
 
+    if (game.wave === 10) {
+      game.spawnPlan.push({ at: 0.55, side: -1, kind: "boss" });
+      lastAt = Math.max(lastAt, 0.55);
+    }
+
     game.spawnPlan.sort((a, b) => a.at - b.at);
     game.spawnClock = 0;
     game.portalOpenT = Math.max(PORTAL_OPEN_TIME, lastAt + 0.8);
@@ -1038,6 +1228,10 @@
   }
 
   function spawnMonster(side, kind) {
+    if (kind === "boss") {
+      spawnBoss();
+      return;
+    }
     const triangle = kind === "triangle";
     const radius = triangle ? TRIANGLE_HW : MONSTER_R;
     const x = side * (PORTAL_X - PORTAL_VISIBLE_WIDTH / 2 - radius + 0.15);
@@ -1055,12 +1249,46 @@
       hp: triangle ? TRIANGLE_HP : MONSTER_HP,
       maxHp: triangle ? TRIANGLE_HP : MONSTER_HP,
       reward: triangle ? TRIANGLE_REWARD : MONSTER_REWARD,
+      damage: 1,
       grounded: false,
       jumpCd: 0.8 + Math.random() * 0.8,
       flash: 0,
       age: 0,
       spawnT: 0,
       dead: false,
+    });
+  }
+
+  function spawnBoss() {
+    game.monsters.push({
+      x: -PORTAL_X + 1.25,
+      y: BOSS_HH + 0.2,
+      vx: 0,
+      vy: -0.2,
+      kb: 0,
+      shape: "diamond",
+      r: 0,
+      halfW: BOSS_HW,
+      halfH: BOSS_HH,
+      collisionR: BOSS_HW,
+      hp: BOSS_HP,
+      maxHp: BOSS_HP,
+      reward: BOSS_REWARD,
+      damage: BOSS_DAMAGE,
+      speed: BOSS_SPEED,
+      grounded: false,
+      jumpCd: 99,
+      flash: 0,
+      age: 0,
+      spawnT: 0,
+      dead: false,
+      boss: true,
+      attackTimer: BOSS_ATTACK_INTERVAL,
+      warnEquation: null,
+      warnLine: null,
+      grabTimer: BOSS_GRAB_INTERVAL,
+      grab: null,
+      mouthTimer: 0,
     });
   }
 
@@ -1074,15 +1302,20 @@
       monster.flash = Math.max(0, monster.flash - dt * 6.5);
       monster.jumpCd -= dt;
 
-      const footOffset = monster.shape === "triangle" ? monster.halfH : monster.r;
+      const footOffset = monster.shape === "circle" ? monster.r : monster.halfH;
       const dx = p.x - monster.x;
-      const baseSpeed = monster.shape === "triangle" ? 0.65 : 0.9;
-      const speed = baseSpeed + Math.min(0.95, game.wave * 0.045);
+      const baseSpeed = monster.boss
+        ? monster.speed
+        : monster.shape === "triangle"
+          ? 0.65
+          : 0.9;
+      const speed = monster.boss ? baseSpeed : baseSpeed + Math.min(0.95, game.wave * 0.045);
       const targetVx = Math.abs(dx) > 0.16 ? Math.sign(dx) * speed : 0;
       monster.kb *= Math.exp(-6 * dt);
       monster.vx = targetVx + monster.kb;
 
       if (
+        !monster.boss &&
         monster.grounded &&
         p.y > monster.y + footOffset + 0.7 &&
         Math.abs(dx) < 4.6 &&
@@ -1097,7 +1330,7 @@
       const prevFeet = monster.y - footOffset;
       monster.x += monster.vx * dt;
       monster.y += monster.vy * dt;
-      const edge = monster.shape === "triangle" ? monster.halfW : monster.r;
+      const edge = monster.shape === "circle" ? monster.r : monster.halfW;
       monster.x = clamp(monster.x, WORLD_LEFT + edge, WORLD_RIGHT - edge);
       monster.grounded = false;
 
@@ -1127,22 +1360,20 @@
       }
 
       // Contact damage
-      if (monster.shape === "triangle") {
-        if (
-          Math.abs(monster.x - p.x) < monster.halfW + p.halfW &&
-          Math.abs(monster.y - p.y) < monster.halfH + p.halfH &&
-          p.invuln <= 0 &&
-          !game.gameOver
-        ) {
-          damagePlayer(monster);
-        }
-      } else {
+      if (monster.shape === "circle") {
         const closestX = clamp(monster.x, p.x - p.halfW, p.x + p.halfW);
         const closestY = clamp(monster.y, p.y - p.halfH, p.y + p.halfH);
         const distance = Math.hypot(monster.x - closestX, monster.y - closestY);
         if (distance < monster.r && p.invuln <= 0 && !game.gameOver) {
           damagePlayer(monster);
         }
+      } else if (
+        Math.abs(monster.x - p.x) < monster.halfW + p.halfW &&
+        Math.abs(monster.y - p.y) < monster.halfH + p.halfH &&
+        p.invuln <= 0 &&
+        !game.gameOver
+      ) {
+        damagePlayer(monster);
       }
     }
 
@@ -1157,6 +1388,13 @@
         const dy = b.y - a.y;
         const minDist = a.collisionR + b.collisionR - 0.03;
         if (Math.abs(dx) < minDist && Math.abs(dy) < minDist) {
+          if (a.boss || b.boss) {
+            const boss = a.boss ? a : b;
+            const other = a.boss ? b : a;
+            const bossDir = dx === 0 ? 1 : Math.sign(other.x - boss.x) || 1;
+            other.x = boss.x + bossDir * (minDist + 0.01);
+            continue;
+          }
           const push = (minDist - Math.abs(dx)) * 0.5;
           const dir = dx === 0 ? 1 : Math.sign(dx);
           a.x -= dir * push;
@@ -1168,8 +1406,186 @@
     game.monsters = game.monsters.filter((monster) => !monster.dead);
   }
 
+  function bossAimLine(boss) {
+    const dx = player.x - boss.x;
+    const dy = player.y - boss.y;
+    let text;
+    if (Math.abs(dx) < 0.08) {
+      text = `x = ${formatNumber(boss.x)}`;
+    } else {
+      const slope = dy / dx;
+      const intercept = boss.y - slope * boss.x;
+      const sign = intercept >= 0 ? "+" : "−";
+      text =
+        Math.abs(slope) < 0.005
+          ? `y = ${formatNumber(boss.y)}`
+          : `y = ${formatNumber(slope)}x ${sign} ${formatNumber(Math.abs(intercept))}`;
+    }
+    return {
+      x1: boss.x,
+      y1: boss.y,
+      x2: player.x,
+      y2: player.y,
+      text,
+    };
+  }
+
+  function updateBosses(dt) {
+    for (const boss of game.monsters) {
+      if (boss.dead || !boss.boss) continue;
+      boss.mouthTimer = Math.max(0, boss.mouthTimer - dt);
+
+      if (boss.grab) {
+        updateBossGrab(boss, dt);
+        boss.warnLine = null;
+        boss.warnEquation = null;
+        continue;
+      }
+
+      boss.attackTimer -= dt;
+      if (boss.attackTimer <= BOSS_WARNING_TIME && boss.attackTimer > 0) {
+        const line = bossAimLine(boss);
+        boss.warnLine = line;
+        boss.warnEquation = line.text;
+      } else if (boss.attackTimer > BOSS_WARNING_TIME) {
+        boss.warnLine = null;
+        boss.warnEquation = null;
+      }
+
+      if (boss.attackTimer <= 0) {
+        const line = bossAimLine(boss);
+        game.bossBeams.push({
+          x1: line.x1,
+          y1: line.y1,
+          x2: line.x2,
+          y2: line.y2,
+          elapsed: 0,
+          duration: Math.max(0.14, Math.hypot(line.x2 - line.x1, line.y2 - line.y1) / BOSS_BEAM_SPEED),
+          life: 0,
+          hit: false,
+          source: boss,
+        });
+        boss.attackTimer = BOSS_ATTACK_INTERVAL;
+        boss.warnLine = null;
+        boss.warnEquation = null;
+      }
+
+      boss.grabTimer -= dt;
+      if (boss.grabTimer <= 0) {
+        startBossGrab(boss);
+      }
+    }
+  }
+
+  function startBossGrab(boss) {
+    const candidates = game.buildings.filter(
+      (building) => building.built && building.type !== "platform" && !building.bossGrabbed
+    );
+    for (let i = candidates.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+    }
+    const selected = candidates.slice(0, BOSS_GRAB_COUNT);
+    if (!selected.length) {
+      boss.grabTimer = BOSS_GRAB_INTERVAL;
+      return;
+    }
+
+    for (const building of selected) {
+      building.bossGrabbed = true;
+    }
+    boss.grab = {
+      phase: "reach",
+      time: 0,
+      entries: selected.map((building) => ({
+        building,
+        startX: building.x,
+        startY: building.y,
+      })),
+    };
+    boss.grabTimer = BOSS_GRAB_INTERVAL;
+    boss.warnLine = null;
+    boss.warnEquation = null;
+  }
+
+  function updateBossGrab(boss, dt) {
+    const grab = boss.grab;
+    grab.time += dt;
+
+    if (grab.phase === "reach" && grab.time >= 0.48) {
+      grab.phase = "pull";
+      grab.time = 0;
+    } else if (grab.phase === "pull" && grab.time >= 0.72) {
+      grab.phase = "eat";
+      grab.time = 0;
+      boss.mouthTimer = 1.05;
+      for (const entry of grab.entries) {
+        entry.building.x = boss.x;
+        entry.building.y = boss.y;
+      }
+    } else if (grab.phase === "eat" && grab.time >= 0.34) {
+      for (const entry of grab.entries) {
+        const building = entry.building;
+        building.bossGrabbed = false;
+        game.buildings = game.buildings.filter((candidate) => candidate.id !== building.id);
+        spawnDemolishParticles(building.x, building.y);
+      }
+      boss.grab = null;
+      return;
+    }
+
+    if (grab.phase === "pull") {
+      const t = smoothstep(clamp(grab.time / 0.72, 0, 1));
+      for (const entry of grab.entries) {
+        if (!game.buildings.includes(entry.building)) continue;
+        entry.building.x = lerp(entry.startX, boss.x, t);
+        entry.building.y = lerp(entry.startY, boss.y, t);
+      }
+    }
+  }
+
+  function updateBossBeams(dt) {
+    for (const beam of game.bossBeams) {
+      beam.elapsed += dt;
+      const ratio = clamp(beam.elapsed / beam.duration, 0, 1);
+      const tipX = lerp(beam.x1, beam.x2, ratio);
+      const tipY = lerp(beam.y1, beam.y2, ratio);
+
+      if (!beam.hit && player.invuln <= 0) {
+        const hitT = segmentCircleT(
+          beam.x1,
+          beam.y1,
+          tipX,
+          tipY,
+          player.x,
+          player.y,
+          player.halfW + 0.22
+        );
+        if (hitT !== null) {
+          beam.hit = true;
+          damagePlayer(beam.source);
+        }
+      }
+
+      if (ratio >= 1) {
+        beam.life += dt;
+        if (beam.life > 0.2) beam.dead = true;
+      }
+    }
+
+    game.bossBeams = game.bossBeams.filter((beam) => !beam.dead);
+  }
+
+  function dropBossWeapon(boss) {
+    game.weaponDrop = {
+      x: boss.x,
+      y: 0.08,
+      age: 0,
+    };
+  }
+
   function damagePlayer(monster) {
-    game.hp -= 1;
+    game.hp -= monster.damage || 1;
     player.invuln = 1.3;
     player.vy = Math.max(player.vy, 3.8);
     player.kbx = Math.sign(player.x - monster.x || 1) * 3.2;
@@ -1178,6 +1594,7 @@
     syncHealth();
     spawnPlayerHitParticles(player.x, player.y);
     if (game.hp <= 0) {
+      game.hp = 0;
       endGame();
     }
   }
@@ -1235,10 +1652,12 @@
     }
   }
 
-  function requestBuildingConfig(building) {
-    if (building.configured || game.gameOver) return;
-    if (!game.configQueue.includes(building.id)) {
-      game.configQueue.push(building.id);
+  function requestBuildingConfig(building, edit = false) {
+    if (game.gameOver) return;
+    if (building.configured && !edit) return;
+    const exists = game.configQueue.some((entry) => entry.id === building.id);
+    if (!exists) {
+      game.configQueue.push({ id: building.id, edit });
     }
     maybeOpenConfigDialog();
   }
@@ -1246,27 +1665,29 @@
   function maybeOpenConfigDialog() {
     if (game.config || game.gameOver) return;
     while (game.configQueue.length) {
-      const id = game.configQueue.shift();
-      const building = game.buildings.find((candidate) => candidate.id === id);
-      if (!building || !building.built || building.configured) continue;
-      openConfigDialog(building);
+      const entry = game.configQueue.shift();
+      const building = game.buildings.find((candidate) => candidate.id === entry.id);
+      if (!building || !building.built || building.type === "platform") continue;
+      if (building.configured && !entry.edit) continue;
+      openConfigDialog(building, entry.edit);
       return;
     }
   }
 
-  function openConfigDialog(building) {
-    game.config = { buildingId: building.id, type: building.type };
+  function openConfigDialog(building, editing = false) {
+    game.config = { buildingId: building.id, type: building.type, editing };
     keys.clear();
     configErrorEl.textContent = "";
     const centerY = building.y + 0.5;
     const towerX = formatNumber(building.x);
 
     if (building.type === "healer") {
+      const current = editing && building.threshold !== null ? formatNumber(building.threshold) : "";
       configTitleEl.textContent = "治疗仪 · 治疗区域";
       configBodyEl.innerHTML = `
         <div class="config-row">
           <span class="config-prefix">x &gt;</span>
-          <input id="configNumber" class="config-input config-number" inputmode="decimal" placeholder="0" autocomplete="off">
+          <input id="configNumber" class="config-input config-number" inputmode="decimal" placeholder="0" value="${current}" autocomplete="off">
         </div>
       `;
     } else {
@@ -1274,14 +1695,18 @@
       const defaultEquation = isFireball
         ? `y = ${formatNumber(centerY)} - ${formatNumber(centerY / 9)}*(x - ${towerX})^2`
         : `y = ${formatNumber(centerY)}`;
+      const equation = editing && building.equationSource
+        ? formatEquationExponents(building.equationSource).value
+        : defaultEquation;
+      const sign = editing && building.direction ? (building.direction > 0 ? ">" : "<") : "";
       configTitleEl.textContent = `${isFireball ? "火球炮塔" : "箭塔"} (${towerX}, ${formatNumber(centerY)})`;
       configBodyEl.innerHTML = `
         <div class="config-row">
-          <input id="configEquation" class="config-input" placeholder="y = ..." autocomplete="off" spellcheck="false" value="${defaultEquation}">
+          <input id="configEquation" class="config-input" placeholder="y = ..." autocomplete="off" spellcheck="false" value="${equation}">
         </div>
         <div class="config-domain">
           <span>x</span>
-          <input id="configSign" class="config-sign" maxlength="1" placeholder="&lt;" autocomplete="off" aria-label="定义域方向">
+          <input id="configSign" class="config-sign" maxlength="1" placeholder="&lt;" autocomplete="off" aria-label="定义域方向" value="${sign}">
           <span class="config-x">${towerX}</span>
         </div>
         <div class="config-footnote">${isFireball ? "仅限二次方程" : "仅限线性方程"}</div>
@@ -1289,9 +1714,86 @@
     }
 
     configDialog.hidden = false;
+    positionConfigCard();
     const focusTarget = configBodyEl.querySelector("input");
     window.setTimeout(() => focusTarget && focusTarget.focus(), 20);
+    bindEquationEditor();
+    updateConfigPreview();
   }
+
+  function positionConfigCard() {
+    if (!configCardPos) {
+      const width = configForm.offsetWidth || 346;
+      const height = configForm.offsetHeight || 230;
+      configCardPos = {
+        x: Math.max(12, (W - width) / 2),
+        y: Math.max(12, (H - height) / 2),
+      };
+    }
+    clampConfigCardPosition();
+  }
+
+  function clampConfigCardPosition() {
+    if (!configCardPos) return;
+    const width = configForm.offsetWidth || 346;
+    const height = configForm.offsetHeight || 230;
+    configCardPos.x = clamp(configCardPos.x, 8, Math.max(8, W - width - 8));
+    configCardPos.y = clamp(configCardPos.y, 8, Math.max(8, H - height - 8));
+    configForm.style.left = `${configCardPos.x}px`;
+    configForm.style.top = `${configCardPos.y}px`;
+  }
+
+  function beginConfigDrag(event) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    configDrag = {
+      offsetX: event.clientX - configForm.offsetLeft,
+      offsetY: event.clientY - configForm.offsetTop,
+    };
+  }
+
+  function moveConfigDrag(event) {
+    if (!configDrag) return;
+    configCardPos = {
+      x: event.clientX - configDrag.offsetX,
+      y: event.clientY - configDrag.offsetY,
+    };
+    clampConfigCardPosition();
+  }
+
+  function endConfigDrag() {
+    configDrag = null;
+  }
+
+  function bindEquationEditor() {
+    const equationInput = document.getElementById("configEquation");
+    if (equationInput) {
+      equationInput.value = formatEquationExponents(equationInput.value).value;
+      equationInput.addEventListener("input", () => {
+        const formatted = formatEquationExponents(
+          equationInput.value,
+          equationInput.selectionStart ?? equationInput.value.length
+        );
+        if (formatted.value !== equationInput.value) {
+          equationInput.value = formatted.value;
+          equationInput.setSelectionRange(formatted.caret, formatted.caret);
+        }
+        updateConfigPreview();
+      });
+    }
+
+    const signInput = document.getElementById("configSign");
+    if (signInput) {
+      signInput.addEventListener("input", updateConfigPreview);
+    }
+
+    const numberInput = document.getElementById("configNumber");
+    if (numberInput) {
+      numberInput.addEventListener("input", updateConfigPreview);
+    }
+  }
+
+
 
   function submitConfig() {
     if (!game.config) return;
@@ -1310,7 +1812,7 @@
       }
       building.threshold = threshold;
       building.configured = true;
-      building.healTimer = HEAL_INTERVAL;
+      if (!game.config.editing) building.healTimer = HEAL_INTERVAL;
       closeConfigDialog();
       return;
     }
@@ -1350,7 +1852,7 @@
         }
       }
 
-      building.equationSource = rawEquation.trim();
+      building.equationSource = formatEquationExponents(rawEquation.trim()).value;
       building.equationFn = parsed.fn;
       building.direction = direction;
       building.pathStartX = entry.x;
@@ -1374,11 +1876,178 @@
     configDialog.hidden = true;
     configBodyEl.innerHTML = "";
     configErrorEl.textContent = "";
+    game.configPreview = null;
     maybeOpenConfigDialog();
   }
 
   function formatNumber(value) {
     return Number(value.toFixed(2)).toString();
+  }
+
+  const SUPERSCRIPT_DIGITS = {
+    "0": "⁰",
+    "1": "¹",
+    "2": "²",
+    "3": "³",
+    "4": "⁴",
+    "5": "⁵",
+    "6": "⁶",
+    "7": "⁷",
+    "8": "⁸",
+    "9": "⁹",
+    "-": "⁻",
+    "+": "⁺",
+  };
+
+  const SUPERSCRIPT_VALUES = {
+    "⁰": "0",
+    "¹": "1",
+    "²": "2",
+    "³": "3",
+    "⁴": "4",
+    "⁵": "5",
+    "⁶": "6",
+    "⁷": "7",
+    "⁸": "8",
+    "⁹": "9",
+    "⁻": "-",
+    "⁺": "+",
+  };
+
+  function formatEquationExponents(value, caret = String(value || "").length) {
+    const source = String(value || "");
+    const map = new Array(source.length + 1).fill(0);
+    let output = "";
+    let index = 0;
+
+    while (index < source.length) {
+      map[index] = output.length;
+      const character = source[index];
+      if (character === "^") {
+        let end = index + 1;
+        let sign = "";
+        if (source[end] === "+" || source[end] === "-") {
+          sign = source[end];
+          end += 1;
+        }
+        const digitsStart = end;
+        while (end < source.length && source[end] >= "0" && source[end] <= "9") end += 1;
+        if (end > digitsStart) {
+          output += sign === "-" ? "⁻" : sign === "+" ? "⁺" : "";
+          for (let k = digitsStart; k < end; k += 1) {
+            output += SUPERSCRIPT_DIGITS[source[k]];
+          }
+          for (let k = index; k <= end; k += 1) map[k] = output.length;
+          index = end;
+          continue;
+        }
+      }
+
+      if (
+        source[index] >= "0" &&
+        source[index] <= "9" &&
+        output.length > 0 &&
+        SUPERSCRIPT_VALUES[output[output.length - 1]] !== undefined &&
+        SUPERSCRIPT_VALUES[output[output.length - 1]] >= "0" &&
+        SUPERSCRIPT_VALUES[output[output.length - 1]] <= "9"
+      ) {
+        output += SUPERSCRIPT_DIGITS[source[index]];
+        index += 1;
+        map[index] = output.length;
+        continue;
+      }
+
+      output += character;
+      index += 1;
+      map[index] = output.length;
+    }
+
+    const safeCaret = Math.max(0, Math.min(source.length, Number.isFinite(caret) ? caret : source.length));
+    return { value: output, caret: map[safeCaret] ?? output.length };
+  }
+
+  function normalizeSuperscripts(source) {
+    const text = String(source || "");
+    let output = "";
+    let index = 0;
+    while (index < text.length) {
+      if (SUPERSCRIPT_VALUES[text[index]] !== undefined) {
+        let value = "";
+        while (index < text.length && SUPERSCRIPT_VALUES[text[index]] !== undefined) {
+          value += SUPERSCRIPT_VALUES[text[index]];
+          index += 1;
+        }
+        if (value.startsWith("-") || value.startsWith("+")) {
+          output += `^(${value})`;
+        } else {
+          output += `^${value}`;
+        }
+        continue;
+      }
+      output += text[index];
+      index += 1;
+    }
+    return output;
+  }
+
+  function updateConfigPreview() {
+    if (!game.config) {
+      game.configPreview = null;
+      return;
+    }
+    const building = game.buildings.find((candidate) => candidate.id === game.config.buildingId);
+    if (!building) {
+      game.configPreview = null;
+      return;
+    }
+
+    if (building.type === "healer") {
+      const input = document.getElementById("configNumber");
+      const threshold = Number.parseFloat(input ? input.value : "");
+      game.configPreview = {
+        buildingId: building.id,
+        type: "healer",
+        threshold: Number.isFinite(threshold) ? threshold : null,
+      };
+      return;
+    }
+
+    const equationInput = document.getElementById("configEquation");
+    const signInput = document.getElementById("configSign");
+    const source = equationInput ? equationInput.value : "";
+    const sign = signInput ? signInput.value.trim().replace("＜", "<").replace("＞", ">") : "";
+    const direction = sign === ">" ? 1 : sign === "<" ? -1 : null;
+    const preview = {
+      buildingId: building.id,
+      type: building.type,
+      equationFn: null,
+      direction,
+      valid: false,
+      pathStart: null,
+      impactX: null,
+      degree: null,
+    };
+
+    try {
+      const parsed = parseEquationSource(source, building.type);
+      preview.equationFn = parsed.fn;
+      preview.degree = polynomialDegree(parsed.coefficients);
+      const isFireball = building.type === "fireball";
+      const degreeOk = isFireball ? preview.degree === 2 : preview.degree !== null && preview.degree <= 1;
+      const volume = defenseVolume(building);
+      const entry = findPathIntersection(parsed.fn, volume, direction || 1);
+      preview.pathStart = entry;
+      let groundOk = true;
+      if (isFireball && entry) {
+        preview.impactX = findGroundImpact(parsed.fn, entry.x, direction || 1);
+        groundOk = preview.impactX !== null;
+      }
+      preview.valid = Boolean(degreeOk && entry && direction && groundOk);
+    } catch (error) {
+      preview.equationFn = null;
+    }
+
+    game.configPreview = preview;
   }
 
   function defenseVolume(building) {
@@ -1428,13 +2097,14 @@
   }
 
   function parseEquationSource(source, type) {
-    let raw = String(source || "")
-      .replace(/＝/g, "=")
-      .replace(/[−–—]/g, "-")
-      .replace(/＜/g, "<")
-      .replace(/＞/g, ">")
-      .replace(/π/g, "pi")
-      .trim();
+    let raw = normalizeSuperscripts(
+      String(source || "")
+        .replace(/＝/g, "=")
+        .replace(/[−–—]/g, "-")
+        .replace(/＜/g, "<")
+        .replace(/＞/g, ">")
+        .replace(/π/g, "pi")
+    ).trim();
 
     const verticalMessage = type === "tower" ? "基础箭塔无法垂直打击" : "火球炮塔无法垂直打击";
     if (!raw) throw new Error("方程式无法识别");
@@ -1700,7 +2370,9 @@
 
   function updateTowers(dt) {
     for (const building of game.buildings) {
-      if (building.type !== "tower" || !building.built || !building.configured) continue;
+      if (building.type !== "tower" || !building.built || !building.configured || building.bossGrabbed) {
+        continue;
+      }
       building.recoil = Math.max(0, (building.recoil || 0) - dt * 8);
       building.cooldown = (building.cooldown || 0) - dt;
       const startX = building.pathStartX ?? building.x;
@@ -1812,7 +2484,9 @@
 
   function updateHealers(dt) {
     for (const building of game.buildings) {
-      if (building.type !== "healer" || !building.built || !building.configured) continue;
+      if (building.type !== "healer" || !building.built || !building.configured || building.bossGrabbed) {
+        continue;
+      }
       building.pulse = Math.max(0, (building.pulse || 0) - dt * 1.8);
       building.healTimer -= dt;
       if (building.healTimer <= 0) {
@@ -1836,7 +2510,9 @@
 
   function updateFireballTowers(dt) {
     for (const building of game.buildings) {
-      if (building.type !== "fireball" || !building.built || !building.configured) continue;
+      if (building.type !== "fireball" || !building.built || !building.configured || building.bossGrabbed) {
+        continue;
+      }
       building.recoil = Math.max(0, (building.recoil || 0) - dt * 6);
       building.cooldown = (building.cooldown || 0) - dt;
       const startX = building.pathStartX ?? building.x;
@@ -2025,15 +2701,23 @@
   }
 
   function segmentMonsterT(x1, y1, x2, y2, monster) {
-    if (monster.shape === "triangle") {
-      const vertices = [
-        { x: monster.x, y: monster.y + monster.halfH },
-        { x: monster.x - monster.halfW, y: monster.y - monster.halfH },
-        { x: monster.x + monster.halfW, y: monster.y - monster.halfH },
-      ];
-      if (pointInTriangle(x1, y1, vertices)) return 0;
+    if (monster.shape === "triangle" || monster.shape === "diamond") {
+      const vertices =
+        monster.shape === "diamond"
+          ? [
+              { x: monster.x, y: monster.y + monster.halfH },
+              { x: monster.x + monster.halfW, y: monster.y },
+              { x: monster.x, y: monster.y - monster.halfH },
+              { x: monster.x - monster.halfW, y: monster.y },
+            ]
+          : [
+              { x: monster.x, y: monster.y + monster.halfH },
+              { x: monster.x - monster.halfW, y: monster.y - monster.halfH },
+              { x: monster.x + monster.halfW, y: monster.y - monster.halfH },
+            ];
+      if (pointInPolygon(x1, y1, vertices)) return 0;
       let best = null;
-      for (let i = 0; i < 3; i += 1) {
+      for (let i = 0; i < vertices.length; i += 1) {
         const t = segmentSegmentT(
           x1,
           y1,
@@ -2041,8 +2725,8 @@
           y2,
           vertices[i].x,
           vertices[i].y,
-          vertices[(i + 1) % 3].x,
-          vertices[(i + 1) % 3].y
+          vertices[(i + 1) % vertices.length].x,
+          vertices[(i + 1) % vertices.length].y
         );
         if (t !== null && (best === null || t < best)) best = t;
       }
@@ -2051,14 +2735,17 @@
     return segmentCircleT(x1, y1, x2, y2, monster.x, monster.y, monster.r + 0.02);
   }
 
-  function pointInTriangle(px, py, vertices) {
-    const [a, b, c] = vertices;
-    const d1 = (px - b.x) * (a.y - b.y) - (a.x - b.x) * (py - b.y);
-    const d2 = (px - c.x) * (b.y - c.y) - (b.x - c.x) * (py - c.y);
-    const d3 = (px - a.x) * (c.y - a.y) - (c.x - a.x) * (py - a.y);
-    const hasNeg = d1 < 0 || d2 < 0 || d3 < 0;
-    const hasPos = d1 > 0 || d2 > 0 || d3 > 0;
-    return !(hasNeg && hasPos);
+  function pointInPolygon(px, py, vertices) {
+    let inside = false;
+    for (let i = 0, j = vertices.length - 1; i < vertices.length; j = i, i += 1) {
+      const a = vertices[i];
+      const b = vertices[j];
+      const intersect =
+        a.y > py !== b.y > py &&
+        px < ((b.x - a.x) * (py - a.y)) / (b.y - a.y) + a.x;
+      if (intersect) inside = !inside;
+    }
+    return inside;
   }
 
   function segmentSegmentT(ax, ay, bx, by, cx, cy, dx, dy) {
@@ -2098,6 +2785,21 @@
         life: 0.85,
         maxLife: 0.85,
       });
+
+      if (monster.boss) {
+        if (monster.grab) {
+          for (const entry of monster.grab.entries) {
+            const building = entry.building;
+            building.bossGrabbed = false;
+            if (game.buildings.includes(building)) {
+              building.x = entry.startX;
+              building.y = entry.startY;
+            }
+          }
+          monster.grab = null;
+        }
+        dropBossWeapon(monster);
+      }
     }
   }
 
@@ -2636,6 +3338,27 @@
     }
   }
 
+  function spawnCyanBurst(x, y, count = 10) {
+    for (let i = 0; i < count; i += 1) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 0.8 + Math.random() * 2.2;
+      addParticle({
+        x,
+        y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed + 0.6,
+        life: 0.25 + Math.random() * 0.3,
+        maxLife: 0.55,
+        size: 0.025 + Math.random() * 0.025,
+        gravity: -6,
+        type: Math.random() > 0.4 ? "square" : "dot",
+        color: Math.random() > 0.3 ? COLORS.cyan : COLORS.cyanLight,
+        rot: Math.random() * Math.PI,
+        vr: (Math.random() - 0.5) * 8,
+      });
+    }
+  }
+
   function spawnHealParticles(x, y) {
     for (let i = 0; i < 6; i += 1) {
       addParticle({
@@ -2712,6 +3435,15 @@
     }
     game.particles = game.particles.filter((particle) => particle.life > 0);
 
+    for (const effect of game.meleeEffects) {
+      effect.life -= dt;
+    }
+    game.meleeEffects = game.meleeEffects.filter((effect) => effect.life > 0);
+
+    if (game.weaponDrop) {
+      game.weaponDrop.age += dt;
+    }
+
     for (const text of game.texts) {
       text.life -= dt;
       text.y += 0.7 * dt;
@@ -2747,16 +3479,21 @@
     drawFireballTowers();
     drawBurns();
     drawMonsters();
+    drawBossAttackEffects();
     drawBolts();
     drawPathShots();
     drawFireballs();
     drawGrapple();
     drawPlayer();
+    drawMeleeEffects();
+    drawWeaponDrop();
     drawParticles();
     drawBuildOverlayWorld();
+    drawConfigPreview();
     ctx.restore();
 
     drawFloatingTexts();
+    drawBossEquationsScreen();
     drawBuildOverlayScreen();
     drawReticle();
   }
@@ -2976,7 +3713,8 @@
         continue;
       }
 
-      if (building.configured) {
+      const editingThis = game.config && game.config.buildingId === building.id;
+      if (building.configured && !editingThis) {
         ctx.save();
         ctx.strokeStyle = "rgba(11,11,11,0.10)";
         ctx.lineWidth = px(1);
@@ -3061,6 +3799,7 @@
       ) {
         continue;
       }
+      if (game.config && game.config.buildingId === building.id) continue;
       ctx.save();
       ctx.strokeStyle = building.type === "fireball" ? "rgba(11,11,11,0.13)" : "rgba(11,11,11,0.16)";
       ctx.lineWidth = px(building.type === "fireball" ? 1.2 : 1);
@@ -3339,7 +4078,15 @@
       ctx.scale(drawScale, drawScale);
       ctx.fillStyle = "#000";
 
-      if (monster.shape === "triangle") {
+      if (monster.shape === "diamond") {
+        ctx.beginPath();
+        ctx.moveTo(0, monster.halfH);
+        ctx.lineTo(monster.halfW, 0);
+        ctx.lineTo(0, -monster.halfH);
+        ctx.lineTo(-monster.halfW, 0);
+        ctx.closePath();
+        ctx.fill();
+      } else if (monster.shape === "triangle") {
         ctx.beginPath();
         ctx.moveTo(0, monster.halfH);
         ctx.lineTo(-monster.halfW, -monster.halfH);
@@ -3352,7 +4099,20 @@
         ctx.fill();
       }
 
-      if (scaleIn > 0.6) {
+      if (monster.shape === "diamond") {
+        const barW = 1.7;
+        const barH = 0.09;
+        const ratio = clamp(monster.hp / monster.maxHp, 0, 1);
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = px(1.1) / drawScale;
+        ctx.strokeRect(-barW / 2, -barH / 2, barW, barH);
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(-barW / 2, -barH / 2, barW * ratio, barH);
+
+        if (monster.mouthTimer > 0) {
+          drawBossMouth(monster.mouthTimer);
+        }
+      } else if (scaleIn > 0.6) {
         ctx.fillStyle = "#fff";
         const pipR = px(1.55) / drawScale;
         if (monster.shape === "triangle") {
@@ -3379,7 +4139,13 @@
         ctx.strokeStyle = `rgba(255,255,255,${0.5 * monster.flash})`;
         ctx.lineWidth = px(1.5) / drawScale;
         ctx.beginPath();
-        if (monster.shape === "triangle") {
+        if (monster.shape === "diamond") {
+          ctx.moveTo(0, monster.halfH + 0.08);
+          ctx.lineTo(monster.halfW + 0.08, 0);
+          ctx.lineTo(0, -monster.halfH - 0.08);
+          ctx.lineTo(-monster.halfW - 0.08, 0);
+          ctx.closePath();
+        } else if (monster.shape === "triangle") {
           ctx.moveTo(0, monster.halfH + 0.07);
           ctx.lineTo(-monster.halfW - 0.06, -monster.halfH - 0.07);
           ctx.lineTo(monster.halfW + 0.06, -monster.halfH - 0.07);
@@ -3439,6 +4205,161 @@
       ctx.beginPath();
       ctx.arc(fireball.x, fireball.y, FIREBALL_SIZE / 2, 0, Math.PI * 2);
       ctx.fill();
+    }
+  }
+
+  function drawBossMouth(timer) {
+    const open = clamp(Math.sin(clamp(timer / 1.05, 0, 1) * Math.PI), 0, 1);
+    ctx.save();
+    ctx.translate(0, -0.1);
+    ctx.fillStyle = "#fff";
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 0.95, 0.16 + open * 0.28, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#000";
+    for (let i = 0; i < 6; i += 1) {
+      const x = -0.72 + i * 0.29;
+      const height = 0.1 + open * 0.18;
+      ctx.beginPath();
+      ctx.moveTo(x - 0.09, -0.02);
+      ctx.lineTo(x, height);
+      ctx.lineTo(x + 0.09, -0.02);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(x - 0.09, 0.02);
+      ctx.lineTo(x, -height);
+      ctx.lineTo(x + 0.09, 0.02);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawBossAttackEffects() {
+    for (const monster of game.monsters) {
+      if (monster.dead || !monster.boss) continue;
+
+      if (monster.grab) {
+        drawBossTentacles(monster);
+      }
+
+      if (monster.warnLine && beamRuneReady) {
+        ctx.save();
+        ctx.globalAlpha = 0.78;
+        ctx.drawImage(
+          beamRuneImage,
+          monster.x - 1.05,
+          monster.y - 1.62,
+          2.1,
+          1.66
+        );
+        ctx.restore();
+      }
+
+      if (monster.warnLine) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(220,63,49,0.3)";
+        ctx.lineWidth = px(1.2);
+        ctx.setLineDash([px(5), px(4)]);
+        ctx.beginPath();
+        ctx.moveTo(monster.warnLine.x1, monster.warnLine.y1);
+        ctx.lineTo(monster.warnLine.x2, monster.warnLine.y2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
+    }
+
+    for (const beam of game.bossBeams) {
+      const ratio = clamp(beam.elapsed / beam.duration, 0, 1);
+      const tipX = lerp(beam.x1, beam.x2, ratio);
+      const tipY = lerp(beam.y1, beam.y2, ratio);
+      const alpha = ratio < 1 ? 1 : clamp(1 - (beam.life || 0) / 0.2, 0, 1);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      if (beamRuneReady) {
+        ctx.globalAlpha = alpha * 0.62;
+        ctx.drawImage(beamRuneImage, beam.x1 - 1.05, beam.y1 - 1.62, 2.1, 1.66);
+        ctx.globalAlpha = alpha;
+      }
+      ctx.strokeStyle = "rgba(220,63,49,0.32)";
+      ctx.lineWidth = px(15);
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(beam.x1, beam.y1);
+      ctx.lineTo(tipX, tipY);
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(255,255,255,0.8)";
+      ctx.lineWidth = px(2.4);
+      ctx.beginPath();
+      ctx.moveTo(beam.x1, beam.y1);
+      ctx.lineTo(tipX, tipY);
+      ctx.stroke();
+      ctx.strokeStyle = COLORS.red;
+      ctx.lineWidth = px(1.1);
+      ctx.beginPath();
+      ctx.arc(beam.x1, beam.y1, 0.38, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  function drawBossTentacles(boss) {
+    const grab = boss.grab;
+    if (!grab) return;
+    ctx.save();
+    ctx.strokeStyle = COLORS.ink;
+    ctx.fillStyle = COLORS.ink;
+    ctx.lineCap = "round";
+    ctx.lineWidth = px(5.5);
+    for (const entry of grab.entries) {
+      const building = entry.building;
+      if (!game.buildings.includes(building)) continue;
+      const endX = building.x;
+      const endY = building.y + 0.3;
+      const segments = 8;
+      const points = [];
+      ctx.beginPath();
+      ctx.moveTo(boss.x, boss.y);
+      for (let i = 1; i <= segments; i += 1) {
+        const t = i / segments;
+        const x = lerp(boss.x, endX, t);
+        const y = lerp(boss.y, endY, t) + Math.sin(t * Math.PI) * 0.55;
+        points.push({ x, y });
+        ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      ctx.fillStyle = COLORS.white;
+      for (let i = 2; i < points.length; i += 2) {
+        ctx.beginPath();
+        ctx.arc(points[i].x, points[i].y, px(1.4), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = COLORS.ink;
+      ctx.beginPath();
+      ctx.arc(endX, endY, 0.16, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawBossEquationsScreen() {
+    if (!game.monsters.some((monster) => monster.boss && monster.warnEquation)) return;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.font = "600 12px " + getComputedStyle(document.body).fontFamily;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    for (const monster of game.monsters) {
+      if (monster.dead || !monster.boss || !monster.warnEquation) continue;
+      const screen = worldToScreen(monster.x, monster.y + monster.halfH + 0.48);
+      if (screen.x < 20 || screen.x > W - 20 || screen.y < 0 || screen.y > H) continue;
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "rgba(255,255,255,0.95)";
+      ctx.strokeText(monster.warnEquation, screen.x, screen.y);
+      ctx.fillStyle = COLORS.red;
+      ctx.fillText(monster.warnEquation, screen.x, screen.y);
     }
   }
 
@@ -3532,22 +4453,68 @@
     ctx.translate(p.x, p.y + bob);
     ctx.scale(PLAYER_DRAW_SCALE, PLAYER_DRAW_SCALE);
 
-    // A white cursor icon with a black outline — the character itself.
-    ctx.fillStyle = COLORS.white;
-    ctx.strokeStyle = COLORS.ink;
-    ctx.lineWidth = px(2.15) / PLAYER_DRAW_SCALE;
-    ctx.lineJoin = "round";
-    ctx.beginPath();
-    ctx.moveTo(-0.34, 0.58);
-    ctx.lineTo(-0.34, -0.22);
-    ctx.lineTo(-0.11, -0.04);
-    ctx.lineTo(0.12, -0.5);
-    ctx.lineTo(0.35, -0.36);
-    ctx.lineTo(0.09, 0.08);
-    ctx.lineTo(0.4, 0.08);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
+    if (p.character === "stickman") {
+      ctx.strokeStyle = COLORS.ink;
+      ctx.fillStyle = COLORS.white;
+      ctx.lineWidth = px(2.1) / PLAYER_DRAW_SCALE;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+
+      ctx.beginPath();
+      ctx.arc(0.04, 0.29, 0.18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(0.04, 0.11);
+      ctx.lineTo(0.04, -0.2);
+      ctx.moveTo(-0.25, 0.02);
+      ctx.lineTo(0.04, 0.07);
+      ctx.lineTo(0.31, -0.03);
+      ctx.moveTo(0.04, -0.2);
+      ctx.lineTo(-0.16, -0.5);
+      ctx.moveTo(0.04, -0.2);
+      ctx.lineTo(0.26, -0.49);
+      ctx.stroke();
+    } else {
+      // A white cursor icon with a black outline — the character itself.
+      ctx.fillStyle = COLORS.white;
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = px(2.15) / PLAYER_DRAW_SCALE;
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      ctx.moveTo(-0.34, 0.58);
+      ctx.lineTo(-0.34, -0.22);
+      ctx.lineTo(-0.11, -0.04);
+      ctx.lineTo(0.12, -0.5);
+      ctx.lineTo(0.35, -0.36);
+      ctx.lineTo(0.09, 0.08);
+      ctx.lineTo(0.4, 0.08);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    if (p.hasMelee) {
+      ctx.save();
+      if (weaponImageReady) {
+        ctx.translate(-0.48, -0.04);
+        ctx.rotate(-0.42);
+        ctx.drawImage(weaponImage, -0.38, -0.78, 0.76, 0.76);
+      } else {
+        ctx.translate(-0.3, -0.08);
+        ctx.rotate(-1.02);
+        ctx.fillStyle = COLORS.ink;
+        ctx.fillRect(-0.035, -0.42, 0.07, 0.52);
+        ctx.fillStyle = COLORS.cyanDark;
+        ctx.fillRect(-0.06, -0.57, 0.12, 0.18);
+        ctx.fillStyle = COLORS.cyan;
+        ctx.fillRect(-0.075, -0.72, 0.15, 0.2);
+        ctx.fillStyle = COLORS.cyanLight;
+        ctx.fillRect(-0.05, -0.82, 0.1, 0.13);
+      }
+      ctx.restore();
+    }
 
     drawCrossbowMechanism(0.02, 0, p.aimAngle, 1.18, p.recoil, PLAYER_DRAW_SCALE);
 
@@ -3570,12 +4537,86 @@
     ctx.restore();
   }
 
+  function drawMeleeEffects() {
+    for (const effect of game.meleeEffects) {
+      const progress = clamp(1 - effect.life / effect.maxLife, 0, 1);
+      const alpha = clamp(effect.life / effect.maxLife, 0, 1);
+      const pixel = px(3.5);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+
+      if (effect.stage === 0) {
+        const start = effect.angle - 1.18;
+        const sweep = Math.min(1, progress * 1.5) * 2.36;
+        const count = 34;
+        for (let i = 0; i <= count; i += 1) {
+          const t = i / count;
+          const angle = start + sweep * t;
+          const radius = 1.28 + Math.sin(t * Math.PI) * 0.35;
+          const x = effect.x + Math.cos(angle) * radius;
+          const y = effect.y + Math.sin(angle) * radius;
+          ctx.fillStyle = i % 3 === 0 ? COLORS.cyanLight : COLORS.cyan;
+          ctx.fillRect(x - pixel / 2, y - pixel / 2, pixel, pixel);
+          if (i % 4 === 0) {
+            ctx.fillStyle = COLORS.cyanDark;
+            ctx.fillRect(x - pixel, y - pixel / 2, pixel * 0.7, pixel * 0.7);
+          }
+        }
+      } else if (effect.stage === 1) {
+        const length = 0.55 + progress * 2.1;
+        for (let d = 0.15; d <= length; d += 0.075) {
+          const wobble = Math.sin(d * 19) * 0.08;
+          const x = effect.x + Math.cos(effect.angle) * d - Math.sin(effect.angle) * wobble;
+          const y = effect.y + Math.sin(effect.angle) * d + Math.cos(effect.angle) * wobble;
+          ctx.fillStyle = d > length - 0.3 ? COLORS.cyanLight : COLORS.cyan;
+          ctx.fillRect(x - pixel / 2, y - pixel / 2, pixel, pixel);
+        }
+      } else {
+        const count = 52;
+        for (let i = 0; i < count; i += 1) {
+          const angle = (i / count) * Math.PI * 2 + progress * 4.2;
+          const radius = 1.72 + Math.sin(i * 1.7) * 0.2;
+          const x = effect.x + Math.cos(angle) * radius;
+          const y = effect.y + Math.sin(angle) * radius;
+          ctx.fillStyle = i % 4 === 0 ? COLORS.cyanLight : COLORS.cyan;
+          ctx.fillRect(x - pixel / 2, y - pixel / 2, pixel, pixel);
+        }
+      }
+
+      ctx.restore();
+    }
+  }
+
+  function drawWeaponDrop() {
+    const drop = game.weaponDrop;
+    if (!drop) return;
+    const bob = Math.sin(drop.age * 3) * 0.06;
+    const pixel = px(3.5);
+    ctx.save();
+    if (weaponImageReady) {
+      ctx.translate(drop.x, drop.y + 0.46 + bob);
+      ctx.drawImage(weaponImage, -0.5, -0.5, 1, 1);
+    } else {
+      ctx.translate(drop.x, drop.y + 0.35 + bob);
+      ctx.rotate(-0.72);
+      ctx.fillStyle = COLORS.ink;
+      ctx.fillRect(-0.48, -pixel * 0.45, 0.8, pixel * 0.9);
+      ctx.fillStyle = COLORS.cyanDark;
+      ctx.fillRect(0.28, -pixel * 0.7, 0.18, pixel * 1.4);
+      ctx.fillStyle = COLORS.cyan;
+      ctx.fillRect(0.42, -pixel * 0.95, 0.25, pixel * 1.9);
+      ctx.fillStyle = COLORS.cyanLight;
+      ctx.fillRect(0.5, -pixel * 1.15, 0.18, pixel * 0.55);
+    }
+    ctx.restore();
+  }
+
   function drawParticles() {
     for (const particle of game.particles) {
       const alpha = clamp(particle.life / (particle.maxLife || 1), 0, 1);
       ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.fillStyle = COLORS.ink;
+      ctx.fillStyle = particle.color || COLORS.ink;
       ctx.translate(particle.x, particle.y);
       if (particle.type === "square") {
         ctx.rotate(particle.rot || 0);
@@ -3738,6 +4779,106 @@
     ctx.restore();
   }
 
+  function drawConfigPreview() {
+    if (!game.config || !game.configPreview) return;
+    const building = game.buildings.find((candidate) => candidate.id === game.config.buildingId);
+    const preview = game.configPreview;
+    if (!building) return;
+
+    const view = viewBounds();
+    ctx.save();
+
+    if (preview.type === "healer") {
+      ctx.strokeStyle = "rgba(11,11,11,0.22)";
+      ctx.lineWidth = px(1);
+      ctx.setLineDash([px(4), px(4)]);
+      ctx.strokeRect(building.x - HEALER_W / 2, building.y, HEALER_W, HEALER_H);
+      if (preview.threshold !== null) {
+        ctx.strokeStyle = "rgba(11,11,11,0.42)";
+        ctx.beginPath();
+        ctx.moveTo(preview.threshold, view.bottom);
+        ctx.lineTo(preview.threshold, view.top);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.restore();
+      return;
+    }
+
+    const color = preview.valid ? "rgba(11,11,11,0.42)" : "rgba(220,63,49,0.55)";
+    const volume = defenseVolume(building);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = px(1);
+    ctx.setLineDash([px(4), px(3)]);
+    ctx.strokeRect(volume.left, volume.bottom, volume.right - volume.left, volume.top - volume.bottom);
+    ctx.setLineDash([]);
+
+    if (preview.equationFn) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = px(1.4);
+      ctx.beginPath();
+      let started = false;
+      const steps = 280;
+      for (let i = 0; i <= steps; i += 1) {
+        const x = view.left + ((view.right - view.left) * i) / steps;
+        const y = preview.equationFn(x);
+        if (!Number.isFinite(y)) {
+          started = false;
+          continue;
+        }
+        if (!started) {
+          ctx.moveTo(x, y);
+          started = true;
+        } else {
+          ctx.lineTo(x, y);
+        }
+      }
+      ctx.stroke();
+
+      if (preview.pathStart) {
+        ctx.fillStyle = preview.valid ? COLORS.ink : COLORS.red;
+        ctx.beginPath();
+        ctx.arc(preview.pathStart.x, preview.pathStart.y, px(2.4), 0, Math.PI * 2);
+        ctx.fill();
+
+        if (preview.direction) {
+          const tipX = preview.pathStart.x + preview.direction * 0.55;
+          const tipY = preview.equationFn(tipX);
+          if (Number.isFinite(tipY)) {
+            const angle = Math.atan2(tipY - preview.pathStart.y, preview.direction * 0.55);
+            ctx.save();
+            ctx.translate(tipX, tipY);
+            ctx.rotate(angle);
+            ctx.strokeStyle = color;
+            ctx.lineWidth = px(1.4);
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(-0.16, 0.09);
+            ctx.moveTo(0, 0);
+            ctx.lineTo(-0.16, -0.09);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
+
+      if (preview.type === "fireball" && preview.impactX !== null) {
+        ctx.fillStyle = COLORS.red;
+        ctx.beginPath();
+        ctx.arc(preview.impactX, 0, px(2.4), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(220,63,49,0.42)";
+        ctx.lineWidth = px(1);
+        ctx.beginPath();
+        ctx.moveTo(preview.impactX - BURN_WIDTH / 2, 0.05);
+        ctx.lineTo(preview.impactX + BURN_WIDTH / 2, 0.05);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
   function drawBuildOverlayScreen() {
     if (!game.build.active) return;
     const preview = getBuildPreview();
@@ -3836,6 +4977,10 @@
             hp: m.hp,
             shape: m.shape,
             reward: m.reward,
+            boss: Boolean(m.boss),
+            warnEquation: m.warnEquation || null,
+            grabPhase: m.grab ? m.grab.phase : null,
+            mouthTimer: m.mouthTimer || 0,
           })),
           buildings: game.buildings.map((b) => ({
             id: b.id,
@@ -3853,6 +4998,7 @@
             pathStartX: b.pathStartX,
             pathStartY: b.pathStartY,
             impactX: b.impactX,
+            grabbed: Boolean(b.bossGrabbed),
           })),
           bolts: game.bolts.length,
           pathShots: game.pathShots.length,
@@ -3869,6 +5015,13 @@
           configQueue: game.configQueue.slice(),
           camera: camX,
           cameraY: camY,
+          started: game.started,
+          character: game.character,
+          hasMelee: player.hasMelee,
+          weaponDrop: game.weaponDrop ? { x: game.weaponDrop.x, y: game.weaponDrop.y } : null,
+          meleeCombo: player.meleeCombo,
+          meleeEffects: game.meleeEffects.length,
+          bossBeams: game.bossBeams.length,
         };
       },
       grantPoints(amount) {
@@ -3891,13 +5044,39 @@
         player.vx = 0;
         player.vy = 0;
       },
+      start() {
+        startGame();
+      },
+      setCharacter(character) {
+        selectedCharacter = character === "stickman" ? "stickman" : "mouse";
+        player.character = selectedCharacter;
+        game.character = selectedCharacter;
+      },
       setWave(wave) {
         game.wave = Math.max(0, Math.floor(wave));
         syncWave(false);
       },
+      nextWave() {
+        triggerWave();
+      },
+      spawnBoss() {
+        spawnBoss();
+      },
+      giveMelee() {
+        player.hasMelee = true;
+        meleeHintEl.hidden = false;
+      },
+      clearMonsters() {
+        game.monsters = [];
+      },
       setHp(hp) {
         game.hp = clamp(Math.floor(hp), 0, MAX_HP);
         syncHealth();
+      },
+      forceGameOver() {
+        game.hp = 0;
+        syncHealth();
+        endGame();
       },
       spawnEnemy(kind, side = 1) {
         spawnMonster(side >= 0 ? 1 : -1, kind === "triangle" ? "triangle" : "circle");
