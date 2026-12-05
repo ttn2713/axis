@@ -374,12 +374,45 @@ body.is-building .control-hint {
   outline-offset: 3px;
 }
 
+/* ---------- Persistent game readouts ---------- */
+
+.hud-readouts {
+  position: absolute;
+  left: 18px;
+  top: 56px;
+  z-index: 4;
+  display: flex;
+  gap: 14px;
+  color: #8a867c;
+  font-family: var(--sans);
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.hud-readouts span + span {
+  position: relative;
+}
+
+.hud-readouts span + span::before {
+  content: "";
+  position: absolute;
+  left: -8px;
+  top: 50%;
+  width: 2px;
+  height: 2px;
+  border-radius: 50%;
+  background: #b7b2a7;
+  transform: translateY(-50%);
+}
+
 /* ---------- Skip wave ---------- */
 
 .skip-wave {
   position: absolute;
-  left: calc(50% + 64px);
-  top: 16px;
+  left: 50%;
+  top: 56px;
   z-index: 7;
   height: 28px;
   padding: 0 15px;
@@ -410,7 +443,7 @@ body.is-building .control-hint {
 .tutorial {
   position: absolute;
   left: 50%;
-  top: 50%;
+  top: 21%;
   z-index: 5;
   display: flex;
   flex-direction: column;
@@ -420,7 +453,7 @@ body.is-building .control-hint {
   border: 1px solid #e2ded5;
   background: rgba(255, 255, 255, 0.94);
   box-shadow: 0 8px 28px rgba(31, 27, 18, 0.06);
-  transform: translate(-50%, -50%);
+  transform: translateX(-50%);
   opacity: 1;
   pointer-events: none;
   transition: opacity 420ms ease;
