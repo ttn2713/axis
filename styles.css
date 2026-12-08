@@ -174,6 +174,49 @@ button {
   transform: rotate(45deg);
 }
 
+.coin-icon {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  flex: 0 0 auto;
+}
+
+.coin-cost {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.coin-cost .coin-icon,
+.build-tool-info .coin-icon {
+  width: 13px;
+  height: 13px;
+}
+
+.visit-counter {
+  margin: -2px 0 10px;
+  color: #8a867c;
+  font-family: var(--sans);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+}
+
+.visit-counter b {
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.version-tag {
+  margin-top: 9px;
+  color: #aaa69c;
+  font-family: var(--sans);
+  font-size: 8px;
+  letter-spacing: 0.12em;
+  text-align: center;
+}
+
 .health-block {
   display: flex;
   align-items: center;
@@ -446,7 +489,7 @@ body.is-building .control-hint {
 .build-time-notice {
   position: absolute;
   left: 50%;
-  bottom: 88px;
+  bottom: 124px;
   z-index: 8;
   padding: 5px 11px;
   border: 1px solid rgba(11, 11, 11, 0.28);
@@ -519,14 +562,59 @@ body.is-building .control-hint {
   bottom: 17px;
   z-index: 6;
   display: flex;
+  flex-direction: column;
   align-items: stretch;
-  min-height: 62px;
   background: rgba(255, 255, 255, 0.96);
   border: 1px solid #131311;
   box-shadow: 0 7px 24px rgba(31, 27, 18, 0.09);
   transform: translateX(-50%);
   backdrop-filter: blur(8px);
   animation: bar-in 150ms ease-out;
+}
+
+.build-bar-row {
+  display: flex;
+  align-items: stretch;
+  min-height: 62px;
+}
+
+.build-tool-info {
+  min-height: 27px;
+  padding: 6px 14px;
+  border-top: 1px solid #dedacf;
+  color: #6f6b62;
+  font-family: var(--sans);
+  font-size: 9px;
+  line-height: 1.35;
+  text-align: center;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.build-tool-info b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.weapon-prompt {
+  position: absolute;
+  z-index: 8;
+  padding: 5px 9px;
+  border: 1px solid #131311;
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  transform: translate(-50%, -100%);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.weapon-prompt kbd {
+  min-width: 17px;
+  height: 17px;
+  font-size: 8px;
 }
 
 .build-tool {

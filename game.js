@@ -21,6 +21,11 @@
   const gameOverEl = document.getElementById("gameOver");
   const finalWaveEl = document.getElementById("finalWave");
   const finalPointsEl = document.getElementById("finalPoints");
+  const buildToolInfoEl = document.getElementById("buildToolInfo");
+  const weaponPromptEl = document.getElementById("weaponPrompt");
+  const dayVisitsEl = document.getElementById("dayVisits");
+  const coinIconImage = new Image();
+  coinIconImage.src = "coin-icon.png";
   const restartBtn = document.getElementById("restartBtn");
   const configDialog = document.getElementById("configDialog");
   const configForm = document.getElementById("configForm");
@@ -72,42 +77,46 @@
   const GRAPPLE_PULL_ACCEL = 105;
   const GRAPPLE_MAX_SPEED = 24;
 
-  const PORTAL_X = 15;
+  const PORTAL_X = 20;
   const FIRST_WAVE_DELAY = 10;
-  const WAVE_INTERVAL = 20;
+  const WAVE_INTERVAL = 40;
   const PORTAL_OPEN_TIME = 3.2;
   const PORTAL_VISIBLE_WIDTH = 1.16;
   const PORTAL_HEIGHT = 2.25;
 
   const MONSTER_HP = 5;
   const MONSTER_R = 0.43;
-  const MONSTER_REWARD = 50;
+  const MONSTER_REWARD = 100;
   const TRIANGLE_HP = 15;
   const TRIANGLE_HW = 0.62;
   const TRIANGLE_HH = 0.76;
-  const TRIANGLE_REWARD = 100;
+  const TRIANGLE_REWARD = 200;
   const CRESCENT_HP = 10;
   const CRESCENT_RADIUS = 0.48;
-  const CRESCENT_REWARD = 100;
-  const CRESCENT_SPEED = 0.62;
+  const CRESCENT_REWARD = 200;
+  const CRESCENT_SPEED = 1.25;
+  const CRESCENT_AMPLITUDE = 1.35;
   const CRESCENT_BOMB_INTERVAL = 2.2;
   const CRESCENT_BOMB_DAMAGE = 2;
 
-  const COST = { tower: 150, platform: 50, healer: 600, fireball: 400 };
+  const COST = { tower: 300, platform: 100, healer: 1200, fireball: 800 };
   const BUILD_MS = { tower: 2000, platform: 1000, healer: 2000, fireball: 2000 };
   const REFUND_RATE = 0.25;
   const TOWER_DAMAGE = 1;
   const TOWER_FIRE_INTERVAL = 1;
   const TOWER_L2_DAMAGE = 2;
   const TOWER_L2_FIRE_INTERVAL = 0.85;
-  const TOWER_L2_COST = 200;
-  const FIREBALL_L2_COST = 600;
+  const TOWER_L2_COST = 400;
+  const FIREBALL_L2_COST = 1200;
   const PATH_SHOT_SPEED = 15;
   const PATH_SHOT_LIFE = 4;
   const HEALER_W = 2;
   const HEALER_H = 2;
   const HEAL_INTERVAL = 10;
   const HEAL_AMOUNT = 1;
+  const HEAL_INTERVAL_L2 = 9.5;
+  const HEAL_AMOUNT_L2 = 2;
+  const HEALER_L2_COST = 600;
   const FIREBALL_TOWER_H = 1;
   const FIREBALL_TOWER_W = 2;
   const FIREBALL_SIZE = 0.5;
@@ -133,15 +142,16 @@
   const BOSS_HW = 1.5;
   const BOSS_HH = 2;
   const BOSS_DAMAGE = 5;
-  const BOSS_REWARD = 250;
+  const BOSS_REWARD = 500;
   const BOSS_SPEED = 0.34;
   const BOSS_ATTACK_GAP = 2;
   const BOSS_WARNING_TIME = 1.5;
   const BOSS_GRAB_INTERVAL = 5;
   const BOSS_GRAB_COUNT = 2;
-  const MELEE_RANGE = 2.88;
+  const MELEE_RANGE = 4.32;
   const MELEE_DAMAGE = 4;
-  const MELEE_COOLDOWN = 1.5;
+  const MELEE_COOLDOWN = 1.0;
+  const MELEE_COMBO_WINDOW = 1.1;
   const BEAM_META = {
     total: 118,
     columns: 12,
@@ -213,6 +223,20 @@
   });
   beamSheetImage.src = "beam-sheet.png";
 
+  const fireballBodyImage = new Image();
+  let fireballBodyReady = false;
+  fireballBodyImage.addEventListener("load", () => {
+    fireballBodyReady = true;
+  });
+  fireballBodyImage.src = "fireball-body.png";
+
+  const fireballBarrelImage = new Image();
+  let fireballBarrelReady = false;
+  fireballBarrelImage.addEventListener("load", () => {
+    fireballBarrelReady = true;
+  });
+  fireballBarrelImage.src = "fireball-barrel.png";
+
   loadSpriteMetadata("beam-cast.json", BEAM_META);
 
   /* --------------------------------------------------------------------------
@@ -220,6 +244,8 @@
      -------------------------------------------------------------------------- */
 
   buildHealthPips();
+  syncCoinCosts();
+  syncDailyVisits();
   bindEvents();
   resize();
   if ("ResizeObserver" in window) {
@@ -309,6 +335,8 @@
       bossBeams: [],
       bossTelegraphs: [],
       weaponDrop: null,
+      weaponHintTimer: 0,
+      rewind: null,
       meleeEffects: [],
       levelBanner: 0,
     };
@@ -341,6 +369,9 @@
       hasMelee: false,
       meleeCombo: 0,
       meleeComboTimer: 0,
+      hitStop: 0,
+      shakeTime: 0,
+      shakePower: 0,
       meleeCooldown: 0,
       meleeSwing: null,
     };
@@ -360,6 +391,7 @@
     meleeHintEl.hidden = true;
     hideBuildTooltip();
     buildTimeNoticeEl.hidden = true;
+    weaponPromptEl.hidden = true;
     hideTutorials();
     hideLevelUpGuide();
 
@@ -521,6 +553,12 @@
         if (!game.build.active) return;
         selectTool(button.dataset.tool, true);
         button.blur();
+      });
+      button.addEventListener("pointerenter", () => {
+        if (game.build.active) syncBuildToolInfo(button.dataset.tool);
+      });
+      button.addEventListener("focus", () => {
+        if (game.build.active) syncBuildToolInfo(button.dataset.tool);
       });
     }
   }
@@ -714,12 +752,32 @@
 
   function tryPickupWeapon() {
     const drop = game.weaponDrop;
-    if (!drop) return;
-    if (Math.hypot(player.x - drop.x, player.y - drop.y) > 1.35) return;
+    if (!drop || game.build.active || game.rewind) return;
+    if (Math.hypot(player.x - drop.x, player.y - drop.y) > 2.2) return;
     game.weaponDrop = null;
     player.hasMelee = true;
     updateWeaponHint();
+    game.weaponHintTimer = 3.2;
+    meleeHintEl.hidden = false;
+    meleeHintEl.textContent = "按 Q 切换武器";
+    weaponPromptEl.hidden = true;
     spawnCyanBurst(drop.x, drop.y, 14);
+  }
+
+  function syncWeaponPrompt() {
+    const drop = game.weaponDrop;
+    const visible =
+      Boolean(drop) &&
+      !game.build.active &&
+      !game.config &&
+      !game.rewind &&
+      !game.gameOver &&
+      Math.hypot(player.x - drop.x, player.y - drop.y) <= 2.2;
+    weaponPromptEl.hidden = !visible;
+    if (!visible) return;
+    const screen = worldToScreen(drop.x, drop.y + 0.92);
+    weaponPromptEl.style.left = `${screen.x}px`;
+    weaponPromptEl.style.top = `${screen.y}px`;
   }
 
   function fireManualBolt() {
@@ -757,28 +815,53 @@
     const angle = player.aimAngle;
     player.meleeCooldown = MELEE_COOLDOWN;
 
-    player.meleeCombo = (player.meleeCombo + 1) % 2;
+    if (player.meleeComboTimer <= 0) player.meleeCombo = 0;
+    else player.meleeCombo = (player.meleeCombo + 1) % 3;
+    player.meleeComboTimer = MELEE_COMBO_WINDOW;
+    const comboType = ["slash", "thrust", "spin"][player.meleeCombo];
+    const duration =
+      comboType === "thrust" ? 0.38 : comboType === "spin" ? 0.56 : MELEE_EFFECT_DURATION;
+
     game.meleeEffects.push({
       x: player.x,
       y: player.y,
       angle,
-      life: MELEE_EFFECT_DURATION,
-      maxLife: MELEE_EFFECT_DURATION,
-      dir: player.meleeCombo === 0 ? 1 : -1,
+      life: duration,
+      maxLife: duration,
+      type: comboType,
+      dir: player.meleeCombo % 2 === 0 ? 1 : -1,
+      spin: Math.random() * Math.PI * 2,
       seed: Math.random() * 1000,
     });
     playSound("slash");
 
+    let hits = 0;
     for (const monster of game.monsters) {
       if (monster.dead) continue;
       const dx = monster.x - player.x;
       const dy = monster.y - player.y;
       const distance = Math.hypot(dx, dy);
       const delta = angleDifference(Math.atan2(dy, dx), angle);
-      if (distance <= MELEE_RANGE + monster.collisionR && Math.abs(delta) <= 1.12) {
-        damageMonster(monster, MELEE_DAMAGE, dx || Math.cos(angle), dy || Math.sin(angle));
-        spawnJadeHitParticles(monster.x, monster.y);
+      const inReach = distance <= MELEE_RANGE + monster.collisionR;
+      let hit = false;
+      if (comboType === "slash") {
+        hit = inReach && Math.abs(delta) <= 1.18;
+      } else if (comboType === "thrust") {
+        hit = inReach && Math.abs(delta) <= 0.4;
+      } else {
+        hit = inReach;
       }
+      if (!hit) continue;
+      damageMonster(monster, MELEE_DAMAGE, dx || Math.cos(angle), dy || Math.sin(angle));
+      spawnJadeHitParticles(monster.x, monster.y);
+      spawnMeleeSparks(monster);
+      hits += 1;
+    }
+
+    if (hits > 0) {
+      player.hitStop = Math.max(player.hitStop, 0.06);
+      player.shakeTime = 0.16;
+      player.shakePower = 0.085;
     }
   }
 
@@ -797,13 +880,13 @@
   }
 
   function toggleBuildMode() {
-    if (game.gameOver || game.config) return;
+    if (game.gameOver || game.config || game.rewind) return;
     if (game.build.active) exitBuildMode();
     else enterBuildMode();
   }
 
   function enterBuildMode() {
-    if (!game) return;
+    if (!game || game.rewind) return;
     game.build.origin = { x: player.x, y: player.y };
     game.build.active = true;
     keys.clear();
@@ -816,17 +899,24 @@
   }
 
   function exitBuildMode() {
+    const origin = game.build.origin;
     game.build.active = false;
     releaseGrapple();
-    if (game.build.origin) {
-      player.x = game.build.origin.x;
-      player.y = game.build.origin.y;
+    if (origin) {
+      game.rewind = {
+        fromX: player.x,
+        fromY: player.y,
+        toX: origin.x,
+        toY: origin.y,
+        time: 0,
+        duration: 0.46,
+      };
       player.vx = 0;
       player.vy = 0;
       player.kbx = 0;
       player.kby = 0;
       player.onPlatform = null;
-      player.grounded = player.y - player.halfH <= 0.02;
+      player.grounded = false;
     }
     game.build.origin = null;
     hideBuildTooltip();
@@ -837,7 +927,21 @@
   }
 
   function withinBuildRange(x, y) {
-    return Math.hypot(x - player.x, y - player.y) <= GRAPPLE_RANGE;
+    return Math.hypot(x - player.x, y - player.y) <= GRAPPLE_RANGE * 0.5;
+  }
+
+  function syncBuildToolInfo(tool) {
+    const info = {
+      tower: ["箭塔", "线性方程攻击 · 自动瞄准轨迹上最近的敌人", COST.tower],
+      platform: ["平台", "承载箭塔 / 治疗仪 / 火球炮塔", COST.platform],
+      healer: ["治疗仪", "每 10 秒恢复 1 HP · Lv.2 后 9.5 秒恢复 2 HP", COST.healer],
+      fireball: ["火球炮塔", "二次方程范围 · 锁定范围内最远敌人", COST.fireball],
+      demolish: ["拆除", "返还已花费金币的 25%", null],
+    };
+    const entry = info[tool] || info.tower;
+    const price =
+      entry[2] === null ? "" : ` · ${formatGold(entry[2])} ${goldIconMarkup()}`;
+    buildToolInfoEl.innerHTML = `<b>${entry[0]}</b> · ${entry[1]}${price}`;
   }
 
   function selectTool(tool, withSound) {
@@ -846,6 +950,7 @@
     for (const button of toolButtons) {
       button.classList.toggle("is-active", button.dataset.tool === tool);
     }
+    syncBuildToolInfo(tool);
     syncBuildAffordability();
   }
 
@@ -853,10 +958,38 @@
      HUD
      -------------------------------------------------------------------------- */
 
+  function formatGold(points) {
+    return String(Math.max(0, Math.round(points / 100)));
+  }
+
+  function goldIconMarkup() {
+    return '<img class="coin-icon" src="coin-icon.gif" alt="">';
+  }
+
+  function syncCoinCosts() {
+    for (const element of document.querySelectorAll(".coin-cost[data-cost]")) {
+      const cost = Number(element.dataset.cost || 0);
+      element.innerHTML = `<span>${formatGold(cost)}</span>${goldIconMarkup()}`;
+    }
+  }
+
+  function syncDailyVisits() {
+    const key = `axis-visits-${new Date().toISOString().slice(0, 10)}`;
+    let count = 1;
+    try {
+      count = Number(window.localStorage.getItem(key) || 0) + 1;
+      window.localStorage.setItem(key, String(count));
+    } catch (error) {
+      count = 1;
+    }
+    dayVisitsEl.textContent = String(count);
+  }
+
   function syncPoints(animate) {
     const value = Math.max(0, Math.floor(game.points));
-    if (pointsValueEl.textContent !== String(value)) {
-      pointsValueEl.textContent = String(value);
+    const display = formatGold(value);
+    if (pointsValueEl.textContent !== display) {
+      pointsValueEl.textContent = display;
       if (animate) {
         pointsEl.classList.remove("is-bump");
         void pointsEl.offsetWidth;
@@ -990,6 +1123,21 @@
       return;
     }
 
+    player.shakeTime = Math.max(0, player.shakeTime - dt);
+    if (player.hitStop > 0) {
+      player.hitStop = Math.max(0, player.hitStop - dt);
+      updateClock(false);
+      return;
+    }
+
+    if (game.rewind) {
+      updateRewind(dt);
+      updateCamera(dt);
+      updateEffects(dt);
+      updateClock(false);
+      return;
+    }
+
     if (!game.gameOver && !game.build.active) {
       updateConstruction(dt);
       if (game.config) {
@@ -1011,6 +1159,23 @@
     }
 
     updateClock(false);
+  }
+
+  function updateRewind(dt) {
+    const rewind = game.rewind;
+    rewind.time += dt;
+    const t = smoothstep(clamp(rewind.time / rewind.duration, 0, 1));
+    player.x = lerp(rewind.fromX, rewind.toX, t);
+    player.y =
+      lerp(rewind.fromY, rewind.toY, t) + Math.sin(t * Math.PI) * 0.18;
+    player.vx = 0;
+    player.vy = 0;
+    if (rewind.time >= rewind.duration) {
+      player.x = rewind.toX;
+      player.y = rewind.toY;
+      player.grounded = player.y - player.halfH <= 0.02;
+      game.rewind = null;
+    }
   }
 
   function updateCamera(dt) {
@@ -1071,9 +1236,8 @@
       game.waveActive &&
       game.waveHasSpawned &&
       game.spawnPlan.length === 0 &&
-      game.monsters.every((monster) => monster.dead)
+      !game.inInterval
     ) {
-      game.waveActive = false;
       game.inInterval = true;
       game.portalTimer = WAVE_INTERVAL;
     }
@@ -1157,6 +1321,11 @@
     p.muzzle = Math.max(0, p.muzzle - dt);
     p.meleeCooldown = Math.max(0, p.meleeCooldown - dt);
     p.meleeComboTimer = Math.max(0, p.meleeComboTimer - dt);
+    if (game.weaponHintTimer > 0) {
+      game.weaponHintTimer = Math.max(0, game.weaponHintTimer - dt);
+      if (game.weaponHintTimer === 0) updateWeaponHint();
+    }
+    syncWeaponPrompt();
     p.fireTimer = Math.max(0, p.fireTimer - dt);
 
     updateAim();
@@ -1550,7 +1719,7 @@
         flying: true,
         baseY: 3.2 + Math.random() * 0.8,
         phase: Math.random() * Math.PI * 2,
-        bombTimer: 0.8 + Math.random() * 1.2,
+        bombTimer: 0,
         grounded: false,
         jumpCd: 99,
         flash: 0,
@@ -1634,13 +1803,14 @@
       monster.age += dt;
       monster.spawnT = Math.min(1, monster.spawnT + dt * 4.4);
       monster.flash = Math.max(0, monster.flash - dt * 6.5);
+      monster.wobble = Math.max(0, (monster.wobble || 0) - dt * 4.6);
       monster.jumpCd -= dt;
 
       if (monster.shape === "crescent") {
         const dx = p.x - monster.x;
         monster.x += Math.sign(dx) * CRESCENT_SPEED * dt;
         monster.x = clamp(monster.x, WORLD_LEFT + monster.r, WORLD_RIGHT - monster.r);
-        monster.y = monster.baseY + Math.sin(monster.age * 2.1 + monster.phase) * 0.75;
+        monster.y = monster.baseY + Math.sin(monster.age * 2.1 + monster.phase) * CRESCENT_AMPLITUDE;
         if (Math.abs(dx) < 0.75) {
           monster.bombTimer -= dt;
           if (monster.bombTimer <= 0) {
@@ -1863,7 +2033,7 @@
           const py = player.y - beam.y;
           const projection = px * beam.dirX + py * beam.dirY;
           const perpendicular = Math.abs(px * beam.dirY - py * beam.dirX);
-          if (projection > 0 && perpendicular <= 0.62 && player.invuln <= 0) {
+          if (projection > 0 && perpendicular <= 0.88 && player.invuln <= 0) {
             beam.hit = true;
             damagePlayer(boss);
           }
@@ -1984,6 +2154,7 @@
     }
     hideBuildTooltip();
     buildTimeNoticeEl.hidden = true;
+    weaponPromptEl.hidden = true;
     if (game.config) {
       game.config = null;
       configDialog.hidden = true;
@@ -1996,7 +2167,7 @@
     hideTutorials();
     hideLevelUpGuide();
     finalWaveEl.textContent = `WAVE ${String(game.wave).padStart(2, "0")}`;
-    finalPointsEl.textContent = String(Math.max(0, Math.floor(game.points)));
+    finalPointsEl.innerHTML = `${formatGold(Math.max(0, Math.floor(game.points)))} ${goldIconMarkup()}`;
     gameOverEl.hidden = false;
   }
 
@@ -2058,6 +2229,7 @@
     game.config = { buildingId: building.id, type: building.type, editing };
     hideBuildTooltip();
     buildTimeNoticeEl.hidden = true;
+    weaponPromptEl.hidden = true;
     keys.clear();
     configErrorEl.textContent = "";
     const centerY = building.y + 0.5;
@@ -2227,7 +2399,7 @@
       building.impactX = null;
       building.configured = true;
       building.cooldown = 0.25;
-      building.angle = 0;
+      building.angle = isFireball ? Math.PI : 0;
       closeConfigDialog();
     } catch (error) {
       configErrorEl.textContent = error && error.message ? error.message : "方程式无法识别";
@@ -2925,13 +3097,15 @@
       building.pulse = Math.max(0, (building.pulse || 0) - dt * 1.8);
       building.healTimer -= dt;
       if (building.healTimer <= 0) {
-        building.healTimer += HEAL_INTERVAL;
+        const interval = building.level >= 2 ? HEAL_INTERVAL_L2 : HEAL_INTERVAL;
+        building.healTimer += interval;
         building.pulse = 1;
         game.healerShots.push({
           x: building.x,
           y: building.y + HEALER_H * 0.62,
           life: 5,
           dead: false,
+          amount: building.level >= 2 ? HEAL_AMOUNT_L2 : HEAL_AMOUNT,
         });
       }
     }
@@ -2979,12 +3153,13 @@
       if (distance <= 0.32) {
         shot.dead = true;
         if (game.hp < game.maxHp) {
-          game.hp = Math.min(game.maxHp, game.hp + HEAL_AMOUNT);
+          const amount = shot.amount || HEAL_AMOUNT;
+          game.hp = Math.min(game.maxHp, game.hp + amount);
           syncHealth();
           game.texts.push({
             x: player.x,
             y: player.y + 0.45,
-            text: `+${HEAL_AMOUNT}`,
+            text: `+${amount}`,
             life: 0.9,
             maxLife: 0.9,
             color: COLORS.green,
@@ -3105,13 +3280,18 @@
   function explodeFireball(impactX, fireball) {
     const burnDuration = fireball ? fireball.burnDuration : BURN_DURATION;
     const burnDamage = fireball ? fireball.burnDamage : BURN_DAMAGE;
-    game.burns.push({
-      x: impactX,
-      life: burnDuration,
-      tick: BURN_INTERVAL,
-      age: 0,
-      damage: burnDamage,
-    });
+    const targetIsAirborne = Boolean(
+      fireball && fireball.target && (fireball.target.flying || fireball.target.shape === "crescent")
+    );
+    if (!targetIsAirborne) {
+      game.burns.push({
+        x: impactX,
+        life: burnDuration,
+        tick: BURN_INTERVAL,
+        age: 0,
+        damage: burnDamage,
+      });
+    }
 
     if (fireball && fireball.target && !fireball.target.dead) {
       damageMonster(fireball.target, fireball.damage, 0, 1);
@@ -3131,7 +3311,7 @@
       while (burn.tick <= 0) {
         burn.tick += BURN_INTERVAL;
         for (const monster of game.monsters) {
-          if (monster.dead || monster.y <= 0) continue;
+          if (monster.dead || monster.y <= 0 || monster.flying) continue;
           if (monster.x < burn.x - BURN_WIDTH / 2 || monster.x > burn.x + BURN_WIDTH / 2) continue;
           damageMonster(monster, burn.damage || BURN_DAMAGE, 0, 1);
         }
@@ -3274,6 +3454,7 @@
     if (monster.dead) return;
     monster.hp -= damage;
     monster.flash = 1;
+    monster.wobble = Math.min(1.4, (monster.wobble || 0) + 0.9);
     const speed = Math.hypot(vx, vy) || 1;
     monster.kb += (vx / speed) * 1.8;
     spawnMonsterHitParticles(monster.x, monster.y);
@@ -3289,9 +3470,10 @@
       game.texts.push({
         x: monster.x,
         y: monster.y + 0.2,
-        text: `+${reward}`,
+        text: `+${formatGold(reward)}`,
         life: 0.85,
         maxLife: 0.85,
+        coin: true,
       });
 
       if (monster.boss) {
@@ -3322,7 +3504,7 @@
   function findSupport(x, cursorY, maxAbove = 1.32) {
     let best = null;
     for (const building of game.buildings) {
-      if (!building.built || building.type !== "platform") continue;
+      if (building.type !== "platform") continue;
       if (Math.abs(building.x - x) > 0.06) continue;
       if (building.y < cursorY - maxAbove || building.y > cursorY + 0.36) continue;
       if (!best || building.y > best.y) {
@@ -3557,7 +3739,11 @@
     }
 
     const target = findBuildingAt(wx, wy);
-    if (target && target.built && (target.type === "tower" || target.type === "fireball")) {
+    if (
+      target &&
+      target.built &&
+      (target.type === "tower" || target.type === "fireball" || target.type === "healer")
+    ) {
       tryUpgradeBuilding(target);
       return;
     }
@@ -3630,7 +3816,7 @@
         pathStartY: null,
         impactX: null,
         cooldown: 0.5,
-        angle: 0,
+        angle: Math.PI,
         recoil: 0,
         level: 1,
       });
@@ -3677,18 +3863,30 @@
   }
 
   function upgradeCost(building) {
-    return building.type === "fireball" ? FIREBALL_L2_COST : TOWER_L2_COST;
+    if (building.type === "fireball") return FIREBALL_L2_COST;
+    if (building.type === "healer") return HEALER_L2_COST;
+    return TOWER_L2_COST;
   }
 
   function tryUpgradeBuilding(building) {
     if (!building || building.level >= 2 || player.level < MAX_LEVEL) return;
-    if (building.type !== "tower" && building.type !== "fireball") return;
+    if (
+      building.type !== "tower" &&
+      building.type !== "fireball" &&
+      building.type !== "healer"
+    ) {
+      return;
+    }
     const cost = upgradeCost(building);
     if (game.points < cost) return;
     game.points -= cost;
     building.level = 2;
     building.cooldown = 0;
     building.recoil = 1;
+    if (building.type === "healer") {
+      building.healTimer = HEAL_INTERVAL_L2;
+      building.pulse = 1;
+    }
     spawnBuildCompleteParticles(building);
     playSound("build");
     syncPoints(true);
@@ -3733,7 +3931,8 @@
             ? "治疗仪"
             : "平台";
     const title =
-      (building.type === "tower" || building.type === "fireball") && building.level >= 2
+      (building.type === "tower" || building.type === "fireball" || building.type === "healer") &&
+      building.level >= 2
         ? `${baseTitle} Lv.2`
         : baseTitle;
     buildTooltipEl.innerHTML = "";
@@ -3744,6 +3943,12 @@
     const line = (text, className = "") => {
       const element = document.createElement("div");
       element.textContent = text;
+      if (className) element.className = className;
+      buildTooltipEl.appendChild(element);
+    };
+    const htmlLine = (html, className = "") => {
+      const element = document.createElement("div");
+      element.innerHTML = html;
       if (className) element.className = className;
       buildTooltipEl.appendChild(element);
     };
@@ -3794,7 +3999,13 @@
         line("方程待设置", "tooltip-muted");
       }
     } else if (building.type === "healer") {
-      line(`每 ${HEAL_INTERVAL}s 恢复 ${HEAL_AMOUNT} HP`);
+      const upgraded = building.level >= 2;
+      line(
+        `每 ${upgraded ? HEAL_INTERVAL_L2 : HEAL_INTERVAL}s 恢复 ${
+          upgraded ? HEAL_AMOUNT_L2 : HEAL_AMOUNT
+        } HP`
+      );
+      line("治疗弹会追踪玩家", "tooltip-muted");
     } else {
       line("可承载建筑", "tooltip-muted");
     }
@@ -3802,20 +4013,26 @@
     if (
       building.built &&
       game.build.tool !== "demolish" &&
-      (building.type === "tower" || building.type === "fireball")
+      (building.type === "tower" || building.type === "fireball" || building.type === "healer")
     ) {
       if (building.level >= 2) {
         line("已升级 Lv.2", "tooltip-muted");
       } else if (player.level < MAX_LEVEL) {
         line("升级需角色 Lv.2", "tooltip-muted");
       } else if (game.points < upgradeCost(building)) {
-        line(`升级需 ${upgradeCost(building)} 点数`, "tooltip-muted");
+        htmlLine(
+          `升级需 ${formatGold(upgradeCost(building))} ${goldIconMarkup()}`,
+          "tooltip-muted"
+        );
       } else {
-        line(`左键升级 Lv.2 · ${upgradeCost(building)} 点数`, "tooltip-muted");
+        htmlLine(
+          `左键升级 Lv.2 · ${formatGold(upgradeCost(building))} ${goldIconMarkup()}`,
+          "tooltip-muted"
+        );
       }
     }
 
-    line(`造价 ${building.cost}`, "tooltip-muted");
+    htmlLine(`造价 ${formatGold(building.cost)} ${goldIconMarkup()}`, "tooltip-muted");
     buildTooltipEl.hidden = false;
     const width = buildTooltipEl.offsetWidth;
     const height = buildTooltipEl.offsetHeight;
@@ -3872,7 +4089,9 @@
     const removedIds = new Set(removed.map((building) => building.id));
     let refund = 0;
     for (const building of removed) {
-      refund += Math.floor(building.cost * REFUND_RATE);
+      const coinCost = Math.max(0, Math.round(building.cost / 100));
+      const refundCoins = Math.max(0, Math.round(coinCost * REFUND_RATE));
+      refund += refundCoins * 100;
     }
     game.buildings = game.buildings.filter((building) => !removedIds.has(building.id));
     if (refund > 0) {
@@ -3884,9 +4103,10 @@
       game.texts.push({
         x,
         y: y + 0.25,
-        text: `+${refund}`,
+        text: `+${formatGold(refund)}`,
         life: 0.9,
         maxLife: 0.9,
+        coin: true,
       });
     }
     syncTurretCapacity();
@@ -3953,6 +4173,33 @@
         type: "square",
         rot: Math.random() * Math.PI,
         vr: (Math.random() - 0.5) * 8,
+      });
+    }
+  }
+
+  function spawnMeleeSparks(monster) {
+    const dx = monster.x - player.x;
+    const dy = monster.y - player.y;
+    const distance = Math.hypot(dx, dy) || 1;
+    const nx = dx / distance;
+    const ny = dy / distance;
+    const backX = monster.x + nx * (monster.collisionR + 0.12);
+    const backY = monster.y + ny * (monster.collisionR + 0.12);
+    for (let i = 0; i < 9; i += 1) {
+      const spread = (Math.random() - 0.5) * 2.1;
+      const speed = 2.4 + Math.random() * 4.2;
+      const angle = Math.atan2(ny, nx) + Math.PI + spread;
+      addParticle({
+        x: backX + (Math.random() - 0.5) * 0.16,
+        y: backY + (Math.random() - 0.5) * 0.16,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed + 1.2,
+        life: 0.12 + Math.random() * 0.16,
+        maxLife: 0.28,
+        size: 0.018 + Math.random() * 0.018,
+        gravity: -13,
+        type: "spark",
+        color: Math.random() > 0.35 ? "#ffffff" : "#a8fff0",
       });
     }
   }
@@ -4158,8 +4405,24 @@
     ctx.fillStyle = COLORS.white;
     ctx.fillRect(0, 0, W, H);
 
+    let shakeX = 0;
+    let shakeY = 0;
+    if (player && player.shakeTime > 0) {
+      const strength = player.shakePower * scale * (player.shakeTime / 0.16);
+      const phase = performance.now() * 0.075;
+      shakeX = Math.sin(phase) * strength;
+      shakeY = Math.cos(phase * 1.37) * strength * 0.55;
+    }
+
     ctx.save();
-    ctx.transform(scale, 0, 0, -scale, W / 2 - camX * scale, H / 2 + camY * scale);
+    ctx.transform(
+      scale,
+      0,
+      0,
+      -scale,
+      W / 2 - camX * scale + shakeX,
+      H / 2 + camY * scale + shakeY
+    );
     drawGrid();
     drawAxes();
     drawWorldBoundary();
@@ -4168,7 +4431,14 @@
     drawCoordinateLabels();
 
     ctx.save();
-    ctx.transform(scale, 0, 0, -scale, W / 2 - camX * scale, H / 2 + camY * scale);
+    ctx.transform(
+      scale,
+      0,
+      0,
+      -scale,
+      W / 2 - camX * scale + shakeX,
+      H / 2 + camY * scale + shakeY
+    );
     drawPortals();
     drawPlatforms();
     drawHealers();
@@ -4184,6 +4454,8 @@
     drawPathShots();
     drawFireballs();
     drawGrapple();
+    drawBuildOriginGhost();
+    drawRewindTrail();
     drawPlayer();
     drawWeaponDrop();
     drawParticles();
@@ -4468,6 +4740,19 @@
       ctx.moveTo(building.x - 0.42, bottom + 1.2);
       ctx.lineTo(building.x + 0.42, bottom + 1.2);
       ctx.stroke();
+
+      if (building.level >= 2) {
+        ctx.strokeStyle = COLORS.green;
+        ctx.lineWidth = px(1.8);
+        ctx.beginPath();
+        ctx.moveTo(left + 0.16, bottom + 0.52);
+        ctx.lineTo(left + HEALER_W - 0.16, bottom + 0.52);
+        ctx.stroke();
+        ctx.fillStyle = COLORS.green;
+        ctx.beginPath();
+        ctx.arc(building.x, bottom + 0.52, 0.065, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   }
 
@@ -4496,6 +4781,7 @@
   }
 
   function drawTowerPaths() {
+    if (!game.build.active) return;
     for (const building of game.buildings) {
       if (
         (building.type !== "tower" && building.type !== "fireball") ||
@@ -4583,56 +4869,66 @@
   function drawFireballTurret(building) {
     const x = building.x;
     const base = building.y;
-    const width = FIREBALL_TOWER_W;
-    ctx.save();
-
-    ctx.strokeStyle = "rgba(11,11,11,0.25)";
-    ctx.lineWidth = px(1);
-    ctx.beginPath();
-    ctx.moveTo(x - width / 2, base + 0.04);
-    ctx.lineTo(x + width / 2, base + 0.04);
-    ctx.stroke();
-
-    ctx.fillStyle = COLORS.white;
-    ctx.strokeStyle = COLORS.ink;
-    ctx.lineWidth = px(1.8);
-    ctx.beginPath();
-    ctx.rect(x - 0.82, base + 0.1, 1.64, 0.34);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.rect(x - 0.56, base + 0.44, 1.12, 0.3);
-    ctx.fill();
-    ctx.stroke();
-
-    const headY = base + 0.64;
-    ctx.beginPath();
-    ctx.arc(x, headY, 0.3, 0, Math.PI * 2);
-    ctx.fillStyle = building.level >= 2 ? COLORS.red : COLORS.ink;
-    ctx.fill();
+    const bodyWidth = 1.74;
+    const bodyHeight = bodyWidth * (40 / 72);
 
     ctx.save();
-    ctx.translate(x, headY);
-    ctx.rotate(building.angle || 0);
-    ctx.strokeStyle = COLORS.ink;
-    ctx.lineWidth = px(2.1);
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(0.56, 0);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(0.56, 0, 0.09, 0, Math.PI * 2);
-    ctx.fillStyle = COLORS.ink;
-    ctx.fill();
-    ctx.restore();
+    ctx.imageSmoothingEnabled = false;
 
-    ctx.strokeStyle = "rgba(11,11,11,0.3)";
-    ctx.lineWidth = px(1);
-    ctx.beginPath();
-    ctx.moveTo(x - 0.58, base + 0.2);
-    ctx.lineTo(x + 0.58, base + 0.2);
-    ctx.stroke();
+    if (fireballBodyReady) {
+      ctx.save();
+      ctx.translate(x, base + bodyHeight);
+      ctx.scale(1, -1);
+      ctx.drawImage(
+        fireballBodyImage,
+        -bodyWidth / 2,
+        0,
+        bodyWidth,
+        bodyHeight
+      );
+      ctx.restore();
+    } else {
+      ctx.fillStyle = "#4a4a48";
+      ctx.fillRect(x - bodyWidth / 2, base, bodyWidth, bodyHeight);
+      ctx.fillStyle = "#9d1c1c";
+      ctx.fillRect(x - bodyWidth / 2, base + bodyHeight * 0.82, bodyWidth, bodyHeight * 0.18);
+    }
+
+    if (fireballBarrelReady) {
+      const barrelLength = 1.12;
+      const barrelHeight = 0.44;
+      const pivotY = base + 0.57;
+      ctx.save();
+      ctx.translate(x, pivotY);
+      ctx.rotate(building.angle || Math.PI);
+      ctx.scale(1, -1);
+      ctx.drawImage(
+        fireballBarrelImage,
+        0,
+        -barrelHeight / 2,
+        barrelLength,
+        barrelHeight
+      );
+      ctx.restore();
+
+      if (building.level >= 2) {
+        const muzzleX = x + Math.cos(building.angle || Math.PI) * barrelLength;
+        const muzzleY =
+          pivotY + Math.sin(building.angle || Math.PI) * barrelLength;
+        ctx.fillStyle = COLORS.red;
+        ctx.beginPath();
+        ctx.arc(muzzleX, muzzleY, 0.055, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = px(2.1);
+      ctx.beginPath();
+      ctx.moveTo(x, base + 0.55);
+      ctx.lineTo(x + 0.95, base + 0.55);
+      ctx.stroke();
+    }
+
     ctx.restore();
   }
 
@@ -4810,8 +5106,8 @@
     ctx.restore();
   }
 
-  function drawCrescentBody() {
-    ctx.strokeStyle = "#000";
+  function drawCrescentBody(color = "#000") {
+    ctx.strokeStyle = color;
     ctx.lineWidth = 0.18;
     ctx.lineCap = "round";
     for (const side of [-1, 1]) {
@@ -4842,9 +5138,10 @@
       if (monster.dead) continue;
       const scaleIn = smoothstep(clamp(monster.spawnT, 0, 1));
       const drawScale = 0.42 + 0.58 * scaleIn;
+      const wobble = Math.sin(monster.age * 44) * 0.1 * (monster.wobble || 0);
       ctx.save();
       ctx.translate(monster.x, monster.y);
-      ctx.scale(drawScale, drawScale);
+      ctx.scale(drawScale * (1 + wobble), drawScale * (1 - wobble * 0.72));
       ctx.fillStyle = "#000";
 
       if (monster.shape === "diamond") {
@@ -4868,6 +5165,35 @@
         ctx.beginPath();
         ctx.arc(0, 0, monster.r, 0, Math.PI * 2);
         ctx.fill();
+      }
+
+      if (monster.flash > 0.02) {
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, monster.flash) * 0.78;
+        ctx.fillStyle = "#fff";
+        if (monster.shape === "diamond") {
+          ctx.beginPath();
+          ctx.moveTo(0, monster.halfH);
+          ctx.lineTo(monster.halfW, 0);
+          ctx.lineTo(0, -monster.halfH);
+          ctx.lineTo(-monster.halfW, 0);
+          ctx.closePath();
+          ctx.fill();
+        } else if (monster.shape === "crescent") {
+          drawCrescentBody("#fff");
+        } else if (monster.shape === "triangle") {
+          ctx.beginPath();
+          ctx.moveTo(0, monster.halfH);
+          ctx.lineTo(-monster.halfW, -monster.halfH);
+          ctx.lineTo(monster.halfW, -monster.halfH);
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.arc(0, 0, monster.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
       }
 
       const barW = monster.shape === "diamond" ? 2.35 : monster.shape === "triangle" ? 1.12 : 0.86;
@@ -4999,28 +5325,70 @@
       }
 
       if (monster.warnLine && beamRuneReady) {
+        const dx = monster.warnLine.x2 - monster.warnLine.x1;
+        const dy = monster.warnLine.y2 - monster.warnLine.y1;
+        const beamAngle = Math.atan2(dy, dx);
+        const runeX = monster.x - Math.cos(beamAngle) * 0.72;
+        const runeY = monster.y - Math.sin(beamAngle) * 0.6;
         ctx.save();
-        ctx.globalAlpha = 0.78;
-        ctx.drawImage(
-          beamRuneImage,
-          monster.x - 1.05,
-          monster.y - 1.62,
-          2.1,
-          1.66
-        );
+        ctx.globalAlpha = 0.9;
+        ctx.translate(runeX, runeY);
+        ctx.rotate(beamAngle + Math.PI / 2);
+        ctx.rotate(monster.age * 2.35);
+        ctx.scale(1, 0.86);
+        ctx.drawImage(beamRuneImage, -1.9, -1.5, 3.8, 3.0);
         ctx.restore();
       }
 
       if (monster.warnLine) {
+        const line = monster.warnLine;
+        const dx = line.x2 - line.x1;
+        const dy = line.y2 - line.y1;
+        const distance = Math.hypot(dx, dy) || 1;
+        const nx = dx / distance;
+        const ny = dy / distance;
+        const extendedX = line.x2 + nx * 3.2;
+        const extendedY = line.y2 + ny * 3.2;
+        const pulse = 0.68 + Math.sin(monster.age * 10) * 0.18;
         ctx.save();
-        ctx.strokeStyle = "rgba(220,63,49,0.3)";
-        ctx.lineWidth = px(1.2);
-        ctx.setLineDash([px(5), px(4)]);
+        ctx.lineCap = "round";
+        ctx.strokeStyle = `rgba(220,63,49,${0.1 * pulse})`;
+        ctx.lineWidth = px(30);
         ctx.beginPath();
-        ctx.moveTo(monster.warnLine.x1, monster.warnLine.y1);
-        ctx.lineTo(monster.warnLine.x2, monster.warnLine.y2);
+        ctx.moveTo(line.x1, line.y1);
+        ctx.lineTo(extendedX, extendedY);
+        ctx.stroke();
+        ctx.strokeStyle = `rgba(220,63,49,${0.17 * pulse})`;
+        ctx.lineWidth = px(14);
+        ctx.beginPath();
+        ctx.moveTo(line.x1, line.y1);
+        ctx.lineTo(extendedX, extendedY);
+        ctx.stroke();
+        ctx.strokeStyle = `rgba(220,63,49,${0.9 * pulse})`;
+        ctx.lineWidth = px(1.6);
+        ctx.setLineDash([px(7), px(5)]);
+        ctx.beginPath();
+        ctx.moveTo(line.x1, line.y1);
+        ctx.lineTo(extendedX, extendedY);
         ctx.stroke();
         ctx.setLineDash([]);
+        const triangleSize = px(7);
+        for (let i = 1; i <= 4; i += 1) {
+          const t = (i / 5) * distance;
+          const px0 = line.x1 + nx * t;
+          const py0 = line.y1 + ny * t;
+          ctx.save();
+          ctx.translate(px0, py0);
+          ctx.rotate(Math.atan2(ny, nx));
+          ctx.fillStyle = `rgba(220,63,49,${0.55 * pulse})`;
+          ctx.beginPath();
+          ctx.moveTo(triangleSize, 0);
+          ctx.lineTo(-triangleSize * 0.7, -triangleSize * 0.65);
+          ctx.lineTo(-triangleSize * 0.7, triangleSize * 0.65);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
         ctx.restore();
       }
     }
@@ -5028,10 +5396,39 @@
   }
 
   function drawBossBeamScreen() {
-    if (!beamSheetReady || !game.bossBeams.length) return;
+    if (!game.bossBeams.length) return;
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
 
     for (const beam of game.bossBeams) {
+      const origin = worldToScreen(beam.x, beam.y);
+      const far = worldToScreen(
+        beam.x + beam.dirX * 80,
+        beam.y + beam.dirY * 80
+      );
+      const angle = Math.atan2(far.y - origin.y, far.x - origin.x);
+      const beamWidth = 1.12 * scale;
+      const beamLength = Math.hypot(W, H) * 1.7;
+
+      // Procedural core guarantees the beam is visible and thick even before
+      // the animated sprite sheet finishes decoding.
+      ctx.save();
+      ctx.translate(origin.x, origin.y);
+      ctx.rotate(angle);
+      const gradient = ctx.createLinearGradient(0, 0, beamLength, 0);
+      gradient.addColorStop(0, "rgba(220,63,49,0.3)");
+      gradient.addColorStop(0.12, "rgba(220,63,49,0.55)");
+      gradient.addColorStop(0.72, "rgba(220,63,49,0.22)");
+      gradient.addColorStop(1, "rgba(220,63,49,0)");
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, -beamWidth * 0.62, beamLength, beamWidth * 1.24);
+      ctx.fillStyle = "rgba(255,245,240,0.72)";
+      ctx.fillRect(0, -beamWidth * 0.13, beamLength, beamWidth * 0.26);
+      ctx.fillStyle = "rgba(255,255,255,0.86)";
+      ctx.fillRect(0, -beamWidth * 0.035, beamLength, beamWidth * 0.07);
+      ctx.restore();
+
+      if (!beamSheetReady) continue;
+
       const frame = Math.min(
         BEAM_META.total - 1,
         Math.floor(beam.elapsed * BEAM_META.fps)
@@ -5040,17 +5437,11 @@
       const row = Math.floor(frame / BEAM_META.columns);
       const sourceX = column * BEAM_META.frameWidth;
       const sourceY = row * BEAM_META.frameHeight;
-      const origin = worldToScreen(beam.x, beam.y);
-      const far = worldToScreen(
-        beam.x + beam.dirX * 80,
-        beam.y + beam.dirY * 80
-      );
-      const angle = Math.atan2(far.y - origin.y, far.x - origin.x);
 
       ctx.save();
       ctx.translate(origin.x, origin.y);
 
-      const baseWidth = 2.35 * scale;
+      const baseWidth = 3.0 * scale;
       const baseHeight = baseWidth * 0.35;
       ctx.drawImage(
         beamSheetImage,
@@ -5065,8 +5456,6 @@
       );
 
       ctx.rotate(angle + Math.PI / 2);
-      const beamWidth = 0.78 * scale;
-      const beamLength = Math.hypot(W, H) * 1.7;
       ctx.drawImage(
         beamSheetImage,
         sourceX + 70,
@@ -5219,6 +5608,91 @@
     ctx.restore();
   }
 
+  function drawPlayerGhostAt(x, y, alpha, color = COLORS.ink) {
+    const p = player;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(x, y);
+    ctx.scale(PLAYER_DRAW_SCALE, PLAYER_DRAW_SCALE);
+    ctx.strokeStyle = color;
+    ctx.fillStyle = "rgba(255,255,255,0.58)";
+    ctx.lineWidth = px(1.6) / PLAYER_DRAW_SCALE;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.setLineDash([px(3) / PLAYER_DRAW_SCALE, px(3) / PLAYER_DRAW_SCALE]);
+    if (p.character === "stickman") {
+      ctx.beginPath();
+      ctx.arc(0.04, 0.29, 0.18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0.04, 0.11);
+      ctx.lineTo(0.04, -0.2);
+      ctx.moveTo(-0.25, 0.02);
+      ctx.lineTo(0.04, 0.07);
+      ctx.lineTo(0.31, -0.03);
+      ctx.moveTo(0.04, -0.2);
+      ctx.lineTo(-0.16, -0.5);
+      ctx.moveTo(0.04, -0.2);
+      ctx.lineTo(0.26, -0.49);
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(-0.34, 0.58);
+      ctx.lineTo(-0.34, -0.22);
+      ctx.lineTo(-0.11, -0.04);
+      ctx.lineTo(0.12, -0.5);
+      ctx.lineTo(0.35, -0.36);
+      ctx.lineTo(0.09, 0.08);
+      ctx.lineTo(0.4, 0.08);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  function drawBuildOriginGhost() {
+    if (!game.build.active || !game.build.origin) return;
+    const origin = game.build.origin;
+    ctx.save();
+    ctx.strokeStyle = "rgba(11,11,11,0.22)";
+    ctx.lineWidth = px(1);
+    ctx.setLineDash([px(3), px(4)]);
+    ctx.beginPath();
+    ctx.arc(origin.x, origin.y, 0.62, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+    drawPlayerGhostAt(origin.x, origin.y, 0.32, "rgba(11,11,11,0.65)");
+  }
+
+  function drawRewindTrail() {
+    const rewind = game.rewind;
+    if (!rewind) return;
+    const t = smoothstep(clamp(rewind.time / rewind.duration, 0, 1));
+    ctx.save();
+    ctx.strokeStyle = "rgba(21,181,148,0.35)";
+    ctx.lineWidth = px(1.2);
+    ctx.setLineDash([px(4), px(4)]);
+    ctx.beginPath();
+    ctx.moveTo(rewind.fromX, rewind.fromY);
+    ctx.lineTo(player.x, player.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    for (let i = 1; i <= 4; i += 1) {
+      const trailT = Math.max(0, t - i * 0.08);
+      const x = lerp(rewind.fromX, rewind.toX, trailT);
+      const y =
+        lerp(rewind.fromY, rewind.toY, trailT) +
+        Math.sin(trailT * Math.PI) * 0.18;
+      drawPlayerGhostAt(x, y, 0.22 - i * 0.035, "rgba(21,181,148,0.55)");
+    }
+  }
+
   function drawPlayer() {
     const p = player;
     const bob = p.grounded ? Math.sin(p.bob) * 0.012 : 0;
@@ -5349,6 +5823,135 @@
     ctx.closePath();
   }
 
+  function drawMeleeThrust(origin, angle, radius, progress, fade) {
+    const reveal = smoothstep(clamp(progress / 0.32, 0, 1));
+    const opacity = progress < 0.5 ? 1 : clamp(1 - (progress - 0.5) / 0.5, 0, 1);
+    const length = radius * reveal;
+    if (length < 2) return;
+
+    ctx.save();
+    ctx.globalAlpha = fade * opacity;
+    ctx.translate(origin.x, origin.y);
+    ctx.rotate(angle);
+
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "rgba(8,24,21,0.88)";
+    ctx.lineWidth = Math.max(2, radius * 0.105);
+    ctx.beginPath();
+    ctx.moveTo(radius * 0.12, 0);
+    ctx.lineTo(length, 0);
+    ctx.stroke();
+
+    ctx.strokeStyle = "rgba(21,181,148,0.92)";
+    ctx.lineWidth = Math.max(2, radius * 0.052);
+    ctx.beginPath();
+    ctx.moveTo(radius * 0.14, 0);
+    ctx.lineTo(length * 0.86, 0);
+    ctx.stroke();
+
+    ctx.strokeStyle = "rgba(245,255,252,0.96)";
+    ctx.lineWidth = Math.max(1, radius * 0.012);
+    ctx.beginPath();
+    ctx.moveTo(radius * 0.2, 0);
+    ctx.lineTo(length * 0.94, 0);
+    ctx.stroke();
+
+    const tipWidth = radius * 0.085;
+    const tipGradient = ctx.createLinearGradient(length * 0.55, 0, length, 0);
+    tipGradient.addColorStop(0, "rgba(21,181,148,0.55)");
+    tipGradient.addColorStop(0.62, "rgba(225,255,247,0.98)");
+    tipGradient.addColorStop(1, "rgba(255,255,255,1)");
+    ctx.fillStyle = tipGradient;
+    ctx.strokeStyle = "rgba(8,24,21,0.95)";
+    ctx.lineWidth = Math.max(1, radius * 0.01);
+    ctx.beginPath();
+    ctx.moveTo(length * 0.54, 0);
+    ctx.lineTo(length - radius * 0.055, -tipWidth);
+    ctx.lineTo(length + radius * 0.045, 0);
+    ctx.lineTo(length - radius * 0.055, tipWidth);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = "rgba(248,255,253,0.7)";
+    ctx.lineWidth = Math.max(1, radius * 0.006);
+    for (let i = 0; i < 5; i += 1) {
+      const y = (i - 2) * radius * 0.038;
+      const start = radius * (0.45 + i * 0.06);
+      const end = radius * (1.0 - i * 0.04);
+      ctx.beginPath();
+      ctx.moveTo(start, y);
+      ctx.lineTo(end, y * 0.3);
+      ctx.stroke();
+    }
+
+    const tipGlow = ctx.createRadialGradient(
+      length, 0, 0, length, 0, radius * 0.24
+    );
+    tipGlow.addColorStop(0, "rgba(255,255,255,0.95)");
+    tipGlow.addColorStop(0.35, "rgba(219,255,248,0.6)");
+    tipGlow.addColorStop(1, "rgba(21,181,148,0)");
+    ctx.fillStyle = tipGlow;
+    ctx.beginPath();
+    ctx.arc(length, 0, radius * 0.24, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawMeleeSpin(origin, radius, progress, fade, spin) {
+    const reveal = smoothstep(clamp(progress / 0.4, 0, 1));
+    const opacity = progress < 0.55 ? 1 : clamp(1 - (progress - 0.55) / 0.45, 0, 1);
+    const ringRadius = radius * (0.45 + reveal * 0.55);
+    if (ringRadius < 2) return;
+
+    ctx.save();
+    ctx.globalAlpha = fade * opacity;
+    ctx.translate(origin.x, origin.y);
+    ctx.rotate(spin + progress * Math.PI * 3.2);
+
+    ctx.strokeStyle = "rgba(8,24,21,0.9)";
+    ctx.lineWidth = Math.max(3, radius * 0.16);
+    ctx.beginPath();
+    ctx.arc(0, 0, ringRadius, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = "rgba(21,181,148,0.9)";
+    ctx.lineWidth = Math.max(2, radius * 0.075);
+    ctx.beginPath();
+    ctx.arc(0, 0, ringRadius, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = "rgba(245,255,251,0.95)";
+    ctx.lineWidth = Math.max(1, radius * 0.014);
+    ctx.beginPath();
+    ctx.arc(0, 0, ringRadius, 0, Math.PI * 2);
+    ctx.stroke();
+
+    for (let i = 0; i < 4; i += 1) {
+      const start = i * (Math.PI / 2);
+      ctx.strokeStyle = i % 2 === 0 ? "rgba(255,255,255,0.9)" : "rgba(21,181,148,0.9)";
+      ctx.lineWidth = Math.max(2, radius * 0.027);
+      ctx.beginPath();
+      ctx.arc(0, 0, ringRadius, start, start + Math.PI * 0.42);
+      ctx.stroke();
+    }
+
+    for (let i = 0; i < 8; i += 1) {
+      const a = i * (Math.PI / 4);
+      const inner = ringRadius * 0.86;
+      const outer = ringRadius * 1.08;
+      ctx.strokeStyle = `rgba(230,255,249,${0.65 * opacity})`;
+      ctx.lineWidth = Math.max(1, radius * 0.006);
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * inner, Math.sin(a) * inner);
+      ctx.lineTo(Math.cos(a) * outer, Math.sin(a) * outer);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
   function drawMeleeEffects() {
     if (!game.meleeEffects.length) return;
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
@@ -5374,31 +5977,18 @@
         : clamp(1 - (progress - 0.62) / 0.38, 0, 1);
       const range = Math.abs(head - start);
 
+      const type = effect.type || "slash";
+      if (type === "thrust") {
+        drawMeleeThrust(origin, angle, radius, progress, fade);
+        continue;
+      }
+      if (type === "spin") {
+        drawMeleeSpin(origin, radius, progress, fade, effect.spin || 0);
+        continue;
+      }
+
       ctx.save();
       ctx.globalAlpha = fade;
-
-      // Grounded shockwave and anticipation ring.
-      if (progress < 0.2) {
-        const anticipation = progress / 0.2;
-        ctx.strokeStyle = `rgba(21, 181, 148, ${0.28 * (1 - anticipation)})`;
-        ctx.lineWidth = Math.max(1, px(1.2));
-        ctx.beginPath();
-        ctx.arc(origin.x, origin.y, radius * (0.12 + 0.32 * anticipation), 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      if (progress > 0.18 && progress < 0.9) {
-        const shock = (progress - 0.18) / 0.72;
-        ctx.strokeStyle = `rgba(21, 181, 148, ${0.28 * (1 - shock)})`;
-        ctx.lineWidth = Math.max(1, px(1.4));
-        ctx.beginPath();
-        ctx.arc(origin.x, origin.y, radius * (0.3 + shock * 1.05), 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.strokeStyle = `rgba(255,255,255,${0.5 * (1 - shock)})`;
-        ctx.lineWidth = Math.max(1, px(0.8));
-        ctx.beginPath();
-        ctx.arc(origin.x, origin.y, radius * (0.25 + shock * 0.92), 0, Math.PI * 2);
-        ctx.stroke();
-      }
 
       if (range > 0.012) {
         ctx.translate(origin.x, origin.y);
@@ -5582,8 +6172,15 @@
       ctx.save();
       ctx.globalAlpha = alpha;
       ctx.fillStyle = particle.color || COLORS.ink;
+      ctx.strokeStyle = particle.color || COLORS.ink;
       ctx.translate(particle.x, particle.y);
-      if (particle.type === "square") {
+      if (particle.type === "spark") {
+        ctx.lineWidth = Math.max(0.6, particle.size * 1.2);
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(-particle.vx * 0.045, -particle.vy * 0.045);
+        ctx.stroke();
+      } else if (particle.type === "square") {
         ctx.rotate(particle.rot || 0);
         ctx.fillRect(-particle.size / 2, -particle.size / 2, particle.size, particle.size);
       } else {
@@ -5606,6 +6203,10 @@
       ctx.globalAlpha = alpha;
       ctx.fillStyle = text.color || COLORS.ink;
       ctx.fillText(text.text, screen.x, screen.y);
+      if (text.coin && coinIconImage.complete && coinIconImage.naturalWidth) {
+        const width = ctx.measureText(text.text).width;
+        ctx.drawImage(coinIconImage, screen.x + width / 2 + 2, screen.y - 6, 12, 12);
+      }
       ctx.globalAlpha = 1;
     }
   }
@@ -5617,7 +6218,7 @@
     ctx.lineWidth = px(1);
     ctx.setLineDash([px(4), px(5)]);
     ctx.beginPath();
-    ctx.arc(player.x, player.y, GRAPPLE_RANGE, 0, Math.PI * 2);
+    ctx.arc(player.x, player.y, GRAPPLE_RANGE * 0.5, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.restore();
@@ -6011,6 +6612,9 @@
           xp: player.xp,
           weaponDrop: game.weaponDrop ? { x: game.weaponDrop.x, y: game.weaponDrop.y } : null,
           meleeCombo: player.meleeCombo,
+          meleeComboTimer: player.meleeComboTimer,
+          hitStop: player.hitStop,
+          meleeTypes: game.meleeEffects.map((effect) => effect.type || "slash"),
           meleeEffects: game.meleeEffects.length,
           bossBeams: game.bossBeams.length,
         };
