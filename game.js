@@ -149,13 +149,7 @@
     frameHeight: 220,
     fps: 30,
   };
-  const BLADE_META = {
-    total: 46,
-    columns: 5,
-    frameWidth: 216,
-    frameHeight: 84,
-    fps: 30,
-  };
+  const MELEE_EFFECT_DURATION = 0.52;
   const BEAM_DURATION = BEAM_META.total / BEAM_META.fps;
 
   const COLORS = {
@@ -219,15 +213,7 @@
   });
   beamSheetImage.src = "beam-sheet.png";
 
-  const bladeSweepImage = new Image();
-  let bladeSweepReady = false;
-  bladeSweepImage.addEventListener("load", () => {
-    bladeSweepReady = true;
-  });
-  bladeSweepImage.src = "blade-sweep.png";
-
   loadSpriteMetadata("beam-cast.json", BEAM_META);
-  loadSpriteMetadata("blade-sweep.json", BLADE_META);
 
   /* --------------------------------------------------------------------------
      Setup
@@ -713,6 +699,9 @@
     } else if (name === "fireball") {
       playTone(140, 42, 0.28, "sawtooth", 0.055);
       playTone(90, 30, 0.22, "triangle", 0.035, 0.02);
+    } else if (name === "slash") {
+      playTone(1500, 320, 0.07, "sawtooth", 0.022);
+      playTone(380, 90, 0.14, "triangle", 0.035, 0.015);
     }
   }
 
@@ -768,14 +757,17 @@
     const angle = player.aimAngle;
     player.meleeCooldown = MELEE_COOLDOWN;
 
-    const duration = BLADE_META.total / BLADE_META.fps;
+    player.meleeCombo = (player.meleeCombo + 1) % 2;
     game.meleeEffects.push({
       x: player.x,
       y: player.y,
       angle,
-      life: duration,
-      maxLife: duration,
+      life: MELEE_EFFECT_DURATION,
+      maxLife: MELEE_EFFECT_DURATION,
+      dir: player.meleeCombo === 0 ? 1 : -1,
+      seed: Math.random() * 1000,
     });
+    playSound("slash");
 
     for (const monster of game.monsters) {
       if (monster.dead) continue;
@@ -785,6 +777,7 @@
       const delta = angleDifference(Math.atan2(dy, dx), angle);
       if (distance <= MELEE_RANGE + monster.collisionR && Math.abs(delta) <= 1.12) {
         damageMonster(monster, MELEE_DAMAGE, dx || Math.cos(angle), dy || Math.sin(angle));
+        spawnJadeHitParticles(monster.x, monster.y);
       }
     }
   }
@@ -3964,6 +3957,27 @@
     }
   }
 
+  function spawnJadeHitParticles(x, y) {
+    for (let i = 0; i < 7; i += 1) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 1.8 + Math.random() * 3.4;
+      addParticle({
+        x,
+        y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed + 0.6,
+        life: 0.16 + Math.random() * 0.22,
+        maxLife: 0.38,
+        size: 0.022 + Math.random() * 0.03,
+        gravity: -9,
+        type: Math.random() > 0.4 ? "square" : "dot",
+        color: Math.random() > 0.35 ? "#15b594" : "#d8fff7",
+        rot: Math.random() * Math.PI,
+        vr: (Math.random() - 0.5) * 9,
+      });
+    }
+  }
+
   function spawnMonsterDeathParticles(x, y) {
     for (let i = 0; i < 8; i += 1) {
       const angle = (i / 8) * Math.PI * 2 + Math.random() * 0.4;
@@ -5306,45 +5320,234 @@
     ctx.restore();
   }
 
+  function meleeRand(seed, index) {
+    const value = Math.sin(seed * 12.9898 + index * 78.233) * 43758.5453;
+    return value - Math.floor(value);
+  }
+
+  function traceCrescentBlade(start, end, radius, thickness) {
+    const span = Math.abs(end - start);
+    const steps = Math.max(10, Math.ceil(span * 34));
+    ctx.beginPath();
+    for (let i = 0; i <= steps; i += 1) {
+      const t = i / steps;
+      const angle = start + (end - start) * t;
+      const taper = Math.pow(Math.sin(Math.PI * t), 0.58);
+      const r = radius * (0.985 + taper * 0.015);
+      const x = Math.cos(angle) * r;
+      const y = Math.sin(angle) * r;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    for (let i = steps; i >= 0; i -= 1) {
+      const t = i / steps;
+      const angle = start + (end - start) * t;
+      const taper = Math.pow(Math.sin(Math.PI * t), 0.58);
+      const r = radius - thickness * taper;
+      ctx.lineTo(Math.cos(angle) * r, Math.sin(angle) * r);
+    }
+    ctx.closePath();
+  }
+
   function drawMeleeEffects() {
-    if (!bladeSweepReady || !game.meleeEffects.length) return;
+    if (!game.meleeEffects.length) return;
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
 
     for (const effect of game.meleeEffects) {
       const progress = clamp(1 - effect.life / effect.maxLife, 0, 1);
-      const frame = Math.min(
-        BLADE_META.total - 1,
-        Math.floor(progress * BLADE_META.total)
-      );
-      const column = frame % BLADE_META.columns;
-      const row = Math.floor(frame / BLADE_META.columns);
-      const sourceX = column * BLADE_META.frameWidth;
-      const sourceY = row * BLADE_META.frameHeight;
       const origin = worldToScreen(effect.x, effect.y);
       const forward = worldToScreen(
         effect.x + Math.cos(effect.angle),
         effect.y + Math.sin(effect.angle)
       );
       const angle = Math.atan2(forward.y - origin.y, forward.x - origin.x);
-      const width = 6.3 * scale;
-      const height = width * (BLADE_META.frameHeight / BLADE_META.frameWidth);
-      const pivotX = 104;
-      const pivotY = 70;
+      const radius = MELEE_RANGE * scale * 0.98;
+      const dir = effect.dir || 1;
+      const seed = effect.seed || 0;
+      const sweep = 2.46;
+      const start = (-sweep / 2) * dir;
+      const end = (sweep / 2) * dir;
+      const reveal = smoothstep(clamp(progress / 0.48, 0, 1));
+      const head = start + (end - start) * reveal;
+      const fade = progress < 0.62
+        ? 1
+        : clamp(1 - (progress - 0.62) / 0.38, 0, 1);
+      const range = Math.abs(head - start);
 
       ctx.save();
-      ctx.translate(origin.x, origin.y);
-      ctx.rotate(angle);
-      ctx.drawImage(
-        bladeSweepImage,
-        sourceX,
-        sourceY,
-        BLADE_META.frameWidth,
-        BLADE_META.frameHeight,
-        (-pivotX / BLADE_META.frameWidth) * width,
-        (-pivotY / BLADE_META.frameHeight) * height,
-        width,
-        height
-      );
+      ctx.globalAlpha = fade;
+
+      // Grounded shockwave and anticipation ring.
+      if (progress < 0.2) {
+        const anticipation = progress / 0.2;
+        ctx.strokeStyle = `rgba(21, 181, 148, ${0.28 * (1 - anticipation)})`;
+        ctx.lineWidth = Math.max(1, px(1.2));
+        ctx.beginPath();
+        ctx.arc(origin.x, origin.y, radius * (0.12 + 0.32 * anticipation), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      if (progress > 0.18 && progress < 0.9) {
+        const shock = (progress - 0.18) / 0.72;
+        ctx.strokeStyle = `rgba(21, 181, 148, ${0.28 * (1 - shock)})`;
+        ctx.lineWidth = Math.max(1, px(1.4));
+        ctx.beginPath();
+        ctx.arc(origin.x, origin.y, radius * (0.3 + shock * 1.05), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = `rgba(255,255,255,${0.5 * (1 - shock)})`;
+        ctx.lineWidth = Math.max(1, px(0.8));
+        ctx.beginPath();
+        ctx.arc(origin.x, origin.y, radius * (0.25 + shock * 0.92), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      if (range > 0.012) {
+        ctx.translate(origin.x, origin.y);
+        ctx.rotate(angle);
+
+        // Broad ink under-stroke gives the crescent a calligraphic edge.
+        ctx.fillStyle = `rgba(8, 24, 21, ${0.88 * fade})`;
+        traceCrescentBlade(start, head, radius, radius * 0.235);
+        ctx.fill();
+
+        // Main jade blade body with a white-hot cutting edge.
+        const gradient = ctx.createRadialGradient(
+          0, 0, radius * 0.5,
+          0, 0, radius * 1.02
+        );
+        gradient.addColorStop(0, "rgba(17, 160, 132, 0)");
+        gradient.addColorStop(0.5, "rgba(21, 181, 148, 0.2)");
+        gradient.addColorStop(0.78, "rgba(21, 181, 148, 0.78)");
+        gradient.addColorStop(0.92, "rgba(238, 255, 250, 0.98)");
+        gradient.addColorStop(1, "rgba(21, 181, 148, 0.9)");
+        ctx.fillStyle = gradient;
+        traceCrescentBlade(start, head, radius * 0.985, radius * 0.17);
+        ctx.fill();
+
+        // Blade lip.
+        ctx.save();
+        ctx.strokeStyle = `rgba(236, 255, 250, ${0.92 * fade})`;
+        ctx.lineWidth = Math.max(1.2, radius * 0.012);
+        ctx.shadowColor = "rgba(21, 181, 148, 0.9)";
+        ctx.shadowBlur = Math.max(6, radius * 0.11);
+        ctx.beginPath();
+        ctx.arc(0, 0, radius * 0.99, start, head, dir < 0);
+        ctx.stroke();
+        ctx.restore();
+
+        // Thin inner afterimage arcs create layered blade speed.
+        for (let layer = 1; layer <= 2; layer += 1) {
+          ctx.strokeStyle =
+            layer === 1
+              ? `rgba(21, 181, 148, ${0.48 * fade})`
+              : `rgba(255,255,255,${0.75 * fade})`;
+          ctx.lineWidth = Math.max(1, radius * (layer === 1 ? 0.017 : 0.008));
+          ctx.beginPath();
+          ctx.arc(
+            0,
+            0,
+            radius * (0.865 - layer * 0.075),
+            start + dir * 0.08,
+            head,
+            dir < 0
+          );
+          ctx.stroke();
+        }
+
+        // Dragon-scale teeth along the inner edge.
+        ctx.strokeStyle = `rgba(214, 255, 245, ${0.55 * fade})`;
+        ctx.lineWidth = Math.max(1, radius * 0.007);
+        for (let i = 0; i < 13; i += 1) {
+          const t = (i + 0.5) / 13;
+          const scaleAngle = start + (head - start) * t;
+          const scaleRadius = radius * 0.78;
+          const scaleSize = radius * (0.035 + meleeRand(seed, i) * 0.025);
+          ctx.beginPath();
+          ctx.arc(
+            Math.cos(scaleAngle) * scaleRadius,
+            Math.sin(scaleAngle) * scaleRadius,
+            scaleSize,
+            scaleAngle + Math.PI * 0.5 - 0.48,
+            scaleAngle + Math.PI * 0.5 + 0.48
+          );
+          ctx.stroke();
+        }
+
+        // Ragged ink fracture spikes on the outside edge.
+        ctx.fillStyle = `rgba(8, 24, 21, ${0.8 * fade})`;
+        for (let i = 0; i < 17; i += 1) {
+          if (meleeRand(seed + 3, i) < 0.52) continue;
+          const t = (i + 0.5) / 17;
+          const spikeAngle = start + (head - start) * t;
+          const baseRadius = radius * 0.992;
+          const length = radius * (0.018 + meleeRand(seed + 7, i) * 0.085);
+          const spread = 0.014;
+          ctx.beginPath();
+          ctx.moveTo(
+            Math.cos(spikeAngle - spread) * baseRadius,
+            Math.sin(spikeAngle - spread) * baseRadius
+          );
+          ctx.lineTo(
+            Math.cos(spikeAngle) * (baseRadius + length),
+            Math.sin(spikeAngle) * (baseRadius + length)
+          );
+          ctx.lineTo(
+            Math.cos(spikeAngle + spread) * baseRadius,
+            Math.sin(spikeAngle + spread) * baseRadius
+          );
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        // Hot blade tip and trailing sparks.
+        if (range > 0.2) {
+          const headX = Math.cos(head) * radius;
+          const headY = Math.sin(head) * radius;
+          const tipGlow = ctx.createRadialGradient(
+            headX, headY, 0,
+            headX, headY, radius * 0.19
+          );
+          tipGlow.addColorStop(0, "rgba(255,255,255,0.95)");
+          tipGlow.addColorStop(0.28, "rgba(220,255,248,0.7)");
+          tipGlow.addColorStop(0.62, "rgba(21,181,148,0.3)");
+          tipGlow.addColorStop(1, "rgba(21,181,148,0)");
+          ctx.fillStyle = tipGlow;
+          ctx.beginPath();
+          ctx.arc(headX, headY, radius * 0.19, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.strokeStyle = `rgba(239, 255, 251, ${0.8 * fade})`;
+          ctx.lineWidth = Math.max(1, radius * 0.006);
+          for (let i = 0; i < 9; i += 1) {
+            const t = meleeRand(seed + 11, i);
+            const sparkAngle = head - dir * (0.035 + t * 0.72);
+            const inner = radius * (0.58 + meleeRand(seed + 17, i) * 0.3);
+            const outer = inner + radius * (0.04 + meleeRand(seed + 23, i) * 0.16);
+            ctx.beginPath();
+            ctx.moveTo(Math.cos(sparkAngle) * inner, Math.sin(sparkAngle) * inner);
+            ctx.lineTo(Math.cos(sparkAngle) * outer, Math.sin(sparkAngle) * outer);
+            ctx.stroke();
+          }
+
+          // Scale-shaped sparks flung from the cut.
+          ctx.fillStyle = `rgba(21, 181, 148, ${0.7 * fade})`;
+          for (let i = 0; i < 7; i += 1) {
+            const t = meleeRand(seed + 29, i);
+            const sparkAngle = head - dir * (0.08 + t * 0.9);
+            const sparkRadius = radius * (0.7 + meleeRand(seed + 31, i) * 0.36);
+            const size = radius * (0.012 + meleeRand(seed + 37, i) * 0.022);
+            ctx.beginPath();
+            ctx.arc(
+              Math.cos(sparkAngle) * sparkRadius,
+              Math.sin(sparkAngle) * sparkRadius,
+              size,
+              0,
+              Math.PI * 2
+            );
+            ctx.fill();
+          }
+        }
+      }
+
       ctx.restore();
     }
   }
@@ -5855,6 +6058,16 @@
       giveMelee() {
         player.hasMelee = true;
         updateWeaponHint();
+      },
+      setAim(angle) {
+        player.aimAngle = angle;
+      },
+      melee() {
+        player.hasMelee = true;
+        player.weapon = "melee";
+        player.meleeCooldown = 0;
+        updateWeaponHint();
+        startMeleeAttack();
       },
       clearMonsters() {
         game.monsters = [];
