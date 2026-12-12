@@ -217,6 +217,123 @@ button {
   text-align: center;
 }
 
+.level-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  margin: 12px 0;
+}
+
+.level-card {
+  min-height: 58px;
+  padding: 8px;
+  border: 1px solid #d8d4ca;
+  background: #fff;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.level-card:hover:not(:disabled) {
+  border-color: #97938a;
+  background: #fbfaf7;
+}
+
+.level-card.is-selected {
+  border-color: #111;
+  box-shadow: inset 0 0 0 1px #111;
+}
+
+.level-card:disabled {
+  color: #b7b2a7;
+  background: #faf9f6;
+  cursor: not-allowed;
+}
+
+.level-card b {
+  display: block;
+  font-family: var(--sans);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+}
+
+.level-card span {
+  display: block;
+  margin-top: 4px;
+  font-size: 8px;
+  line-height: 1.35;
+}
+
+.core-block {
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: center;
+  gap: 2px 7px;
+  min-width: 108px;
+}
+
+.core-label {
+  color: #8a867c;
+  font-size: 8px;
+  letter-spacing: 0.08em;
+}
+
+.core-block b {
+  color: var(--ink);
+  font-size: 10px;
+  font-weight: 600;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.core-bar {
+  grid-column: 1 / -1;
+  height: 5px;
+  border: 1px solid #cfcac0;
+  background: #f4f1e9;
+}
+
+.core-bar i {
+  display: block;
+  height: 100%;
+  width: 100%;
+  background: var(--ink);
+  transition: width 120ms ease;
+}
+
+.core-bar.is-low i {
+  background: var(--red);
+}
+
+.level-complete-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 7px;
+  margin-top: 14px;
+}
+
+.level-complete-actions button {
+  min-height: 32px;
+  padding: 0 11px;
+  border: 1px solid #131311;
+  background: #fff;
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 9px;
+  cursor: pointer;
+}
+
+.level-complete-actions button:hover {
+  background: #111;
+  color: #fff;
+}
+
+.level-complete-actions button:disabled {
+  display: none;
+}
+
 .health-block {
   display: flex;
   align-items: center;
@@ -484,23 +601,6 @@ body.is-building .control-hint {
 .skip-wave:focus-visible {
   outline: 2px solid var(--blue);
   outline-offset: 3px;
-}
-
-.build-time-notice {
-  position: absolute;
-  left: 50%;
-  bottom: 124px;
-  z-index: 8;
-  padding: 5px 11px;
-  border: 1px solid rgba(11, 11, 11, 0.28);
-  background: rgba(255, 255, 255, 0.94);
-  color: #6f6b62;
-  font-family: var(--sans);
-  font-size: 9px;
-  letter-spacing: 0.06em;
-  white-space: nowrap;
-  transform: translateX(-50%);
-  pointer-events: none;
 }
 
 /* ---------- Center tutorial ---------- */
@@ -944,8 +1044,14 @@ body.is-building .control-hint {
   z-index: 10;
   display: grid;
   place-items: center;
-  background: rgba(250, 249, 245, 0.87);
+  opacity: 1;
+  background: rgba(250, 249, 245, 0.95);
   backdrop-filter: blur(3px);
+}
+
+.game-over-inner {
+  position: relative;
+  z-index: 1;
 }
 
 .game-over-inner {

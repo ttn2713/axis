@@ -7,7 +7,7 @@
   <meta name="color-scheme" content="light">
   <meta name="description" content="AXIS — 极简坐标轴塔防。">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23ffffff'/%3E%3Cpath d='M3 16h26' stroke='%23dc3f31' stroke-width='2'/%3E%3Cpath d='M16 29V3' stroke='%232d5bd1' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='3' fill='%230b0b0b'/%3E%3C/svg%3E">
-  <title>AXIS / 坐标防线 v1.0.8</title>
+  <title>AXIS / 坐标防线 v2.0.0-alpha</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -35,7 +35,12 @@
           <img class="coin-icon" src="coin-icon.gif" alt="">
           <b id="pointsValue">0</b>
         </div>
-        <div class="health-block" title="生命值">
+        <div class="core-block" title="核心">
+          <span class="core-label">CORE</span>
+          <b id="coreHpText">20/20</b>
+          <div class="core-bar"><i id="coreHpFill"></i></div>
+        </div>
+        <div class="health-block" title="角色生命值">
           <span class="health-label">HP</span>
           <div id="healthPips" class="health-pips" role="img" aria-label="生命值 10 / 10"></div>
         </div>
@@ -48,7 +53,6 @@
     </div>
 
     <button id="skipWaveBtn" class="skip-wave" type="button" hidden>跳过</button>
-    <div id="buildTimeNotice" class="build-time-notice" hidden>建造暂停 · 仅战斗模式计时</div>
 
     <div id="controlHint" class="control-hint" aria-label="操控方式">
       <span><kbd>A</kbd><kbd>D</kbd> 移动</span>
@@ -84,8 +88,9 @@
             <span class="character-label">火柴人</span>
           </button>
         </div>
+        <div id="levelList" class="level-list" role="radiogroup" aria-label="关卡"></div>
         <button id="startGameBtn" class="start-button" type="button">开始游戏</button>
-        <div class="version-tag">v1.0.8</div>
+        <div class="version-tag">v2.0.0-alpha</div>
       </div>
     </section>
 
@@ -200,16 +205,31 @@
 
     <section id="gameOver" class="game-over" aria-label="游戏结束" hidden>
       <div class="game-over-inner">
-        <span class="game-over-kicker">GAME OVER</span>
+        <span id="gameOverKicker" class="game-over-kicker">CORE DESTROYED</span>
         <div class="game-over-stats">
           <span id="finalWave">WAVE 00</span>
           <span id="finalPoints">0</span>
         </div>
-        <button id="restartBtn" type="button">重新开始 <kbd>R</kbd></button>
+        <button id="restartBtn" type="button">重试本关 <kbd>R</kbd></button>
+      </div>
+    </section>
+
+    <section id="levelComplete" class="game-over" aria-label="关卡完成" hidden>
+      <div class="game-over-inner">
+        <span class="game-over-kicker">LEVEL CLEAR</span>
+        <div class="game-over-stats">
+          <span id="completeLevelName">AXIS</span>
+          <span id="completeGold">0</span>
+        </div>
+        <div class="level-complete-actions">
+          <button id="nextLevelBtn" type="button">下一关</button>
+          <button id="completeRetryBtn" type="button">重玩本关</button>
+          <button id="completeMenuBtn" type="button">主菜单</button>
+        </div>
       </div>
     </section>
   </main>
 
-  <script src="game.js"></script>
+  <script type="module" src="game.js"></script>
 </body>
 </html>

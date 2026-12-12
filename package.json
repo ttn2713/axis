@@ -1,0 +1,10 @@
+{
+  "name": "axis-defense",
+  "version": "2.0.0-alpha",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/equation.test.js tests/geometry.test.js tests/levels.test.js tests/progress.test.js tests/config.test.js tests/state.test.js tests/waves.test.js tests/equation-range.test.js tests/spawning.test.js tests/buildings.test.js tests/building-rules.test.js tests/tower-combat.test.js tests/balance.test.js",
+    "test:browser": "python tests/browser-smoke.py"
+  }
+}

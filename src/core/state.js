@@ -1,0 +1,127 @@
+import {
+  CORE_RADIUS,
+  FIRST_WAVE_DELAY,
+  LEVEL2_HP_BONUS,
+  MAX_HP,
+  MAX_LEVEL,
+  PLAYER_HH,
+  PLAYER_HW,
+} from "../config/constants.js";
+
+export function createCoreState(level) {
+  return {
+    x: 0,
+    y: 0,
+    radius: CORE_RADIUS,
+    hp: level.coreHp,
+    maxHp: level.coreHp,
+    flash: 0,
+  };
+}
+
+export function createPlayerState({ character, level, xp }) {
+  return {
+    x: -4,
+    y: PLAYER_HH,
+    vx: 0,
+    vy: 0,
+    kbx: 0,
+    kby: 0,
+    halfW: PLAYER_HW,
+    halfH: PLAYER_HH,
+    grounded: true,
+    onPlatform: null,
+    dropTimer: 0,
+    invuln: 0,
+    fireTimer: 0,
+    weapon: "ranged",
+    level,
+    xp,
+    down: false,
+    downTimer: 0,
+    recoil: 0,
+    muzzle: 0,
+    aimAngle: -0.15,
+    facing: 1,
+    grapple: null,
+    grappleCd: 0,
+    bob: 0,
+    character,
+    hasMelee: false,
+    meleeCombo: 0,
+    meleeComboTimer: 0,
+    hitStop: 0,
+    shakeTime: 0,
+    shakePower: 0,
+    meleeCooldown: 0,
+    meleeSwing: null,
+  };
+}
+
+export function createRunState({
+  level,
+  levelIndex,
+  character,
+  playerLevel,
+  playerXp,
+}) {
+  const maxHp = MAX_HP + (playerLevel >= MAX_LEVEL ? LEVEL2_HP_BONUS : 0);
+  const game = {
+    wave: 0,
+    points: level.startGold * 100,
+    hp: maxHp,
+    maxHp,
+    time: 0,
+    levelIndex,
+    level,
+    levelComplete: false,
+    core: createCoreState(level),
+    portalTimer: FIRST_WAVE_DELAY,
+    portalOpenT: 0,
+    portalAmount: 0,
+    spawnClock: 0,
+    spawnPlan: [],
+    waveActive: false,
+    waveHasSpawned: false,
+    inInterval: true,
+    monsters: [],
+    bolts: [],
+    pathShots: [],
+    fireballs: [],
+    burns: [],
+    healerShots: [],
+    crescentBombs: [],
+    fireballShots: 0,
+    particles: [],
+    texts: [],
+    buildings: [],
+    nextBuildingId: 1,
+    kills: 0,
+    gameOver: false,
+    started: false,
+    character,
+    config: null,
+    configPreview: null,
+    configQueue: [],
+    build: {
+      active: false,
+      tool: "platform",
+      origin: null,
+    },
+    bossBeams: [],
+    bossTelegraphs: [],
+    weaponDrop: null,
+    weaponHintTimer: 0,
+    rewind: null,
+    meleeEffects: [],
+  };
+
+  return {
+    game,
+    player: createPlayerState({
+      character,
+      level: playerLevel,
+      xp: playerXp,
+    }),
+  };
+}
